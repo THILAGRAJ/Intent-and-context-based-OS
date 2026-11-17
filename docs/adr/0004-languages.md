@@ -22,8 +22,8 @@ The rule: **one language for everything Fabric itself runs (Rust)**, our **own l
 | App descriptions (FAD) and their validator | Data in Fabric Encoding, validated by Rust | Apps state facts, not screens (ADR 0007), so no screen language is needed; the safety validator must be memory-safe and deterministic |
 | App SDK, first | Rust, compiled to Fabric VM bytecode | Gives developers a working SDK immediately with the same safety as the core |
 | App SDK, later | Our own Fabric app language, compiled by a Rust compiler to Fabric VM bytecode | Lets app authors write in terms of intents, capabilities and data classes instead of general-purpose code |
-| Browser presenter | Rust compiled to WebAssembly, with minimal TypeScript glue | The same renderer code as the native presenter; TypeScript is limited to the few calls browsers only expose to JavaScript (events, audio, windows), with no logic in it. WebAssembly here is just the browser's format at the edge, not Fabric's app model |
-| Native renderer | Rust | Shares layout, text and motion code with the browser presenter; draws through the platform layer's Display trait |
+| Developer simulator | A plain page with a few lines of JavaScript glue | Only for development: it shows frames the Rust device program drew and forwards touches and keys. No layout or decision logic lives in it. Real devices run Fabric natively (no browser) |
+| Native renderer | Rust | One renderer for every device image (phone, laptop, TV); draws through the platform layer's display and input traits (DRM/KMS and evdev on Linux) |
 | Future Fabric kernel | Rust (`no_std`) with minimal assembly | Safety in the most privileged code; assembly only for boot, context switches and interrupts |
 | Firmware for watches, rings, sensors | Rust (`no_std`) | The same protocol code as the hub, down to microcontrollers |
 | Android companion app and shell | Kotlin, thin shell only, over the Rust core | Android's system APIs and store require it; all logic stays in Rust |

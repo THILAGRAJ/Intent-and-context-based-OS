@@ -1,4 +1,6 @@
 > **Note (2026-11-17):** this design document is AI-generated input, not a specification. Where it conflicts with the decisions in [docs/adr](../adr/), the ADRs win. In particular, the technology in sections 10.1, 10.2, 10.4, 10.10 and 10.13 (tokio, wgpu, WebAssembly components, Protocol Buffers over QUIC, Noise, Automerge, SQLite, llama.cpp or vLLM on devices, per-device card layouts) is replaced by ADRs 0002 to 0006, and screens are generated per moment rather than built from cards (ADR 0002).
+>
+> **Superseded concepts:** Fabric has no cards, parts or fixed per-device layouts, and no Weft language, compiler or checker. The "Surface engine" is replaced by the screen composer, which generates whole dynamic screens from the Moment (live tasks), context and anticipation (ADR 0002). Apps state facts in an app description, a data format with no layout (ADR 0007). Lenses and Spaces are the person's rule documents, not language constructs. Safety comes from fixed Rust rules that no model or app can override. Mentions of these older ideas below are kept only as history.
 
 # Fabric — Market Research, Experience Design, HLD & LLD
 
