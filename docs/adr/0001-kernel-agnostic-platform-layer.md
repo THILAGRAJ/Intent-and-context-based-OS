@@ -28,6 +28,7 @@ The design doc says never to start with a new kernel (the Fuchsia lesson), and t
 | `Display` and `Audio` | Surfaces to draw on, refresh rate, audio out and in | DRM/KMS or Wayland, PipeWire |
 | `Power` | Battery state, on-AC, sleep and wake, thermal state | UPower, sysfs via the platform crate only |
 | `Keystore` and `Crypto` | Hardware-backed keys, sealing, secure random, attestation | TPM 2.0 (Fabric's own command client), kernel keyring; audited crypto primitives |
+| `Random` | Cryptographically secure random bytes; the only source of randomness for Fabric's cryptography | `getrandom` system call |
 | `Clock` and `Timers` | Wall and monotonic time, timers | std time and Fabric's own executor timers |
 | `Update` | Install a new system image, mark good, roll back | A/B slots (later); package swap in the preview |
 
