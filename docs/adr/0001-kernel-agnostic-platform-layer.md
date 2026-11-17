@@ -23,7 +23,7 @@ The design doc says never to start with a new kernel (the Fuchsia lesson), and t
 | --- | --- | --- |
 | `ProcessHost` and `Sandbox` | Start, stop and limit Fabric services and app hosts; CPU, memory and I/O limits; isolation | Processes, cgroups v2, namespaces, seccomp |
 | `Storage` | Durable files, atomic writes, fsync, free space, encrypted volumes | ext4/btrfs files, fscrypt or LUKS |
-| `Network` | Sockets for QUIC (UDP), TCP, interface list and change events, mDNS multicast | Kernel sockets and epoll through Fabric's own executor, netlink |
+| `Network` | UDP and TCP sockets for the Fabric Wire Protocol, interface list and change events, multicast for Fabric Discovery | Kernel sockets and epoll through Fabric's own executor, netlink |
 | `Devices` and `Input` | Discover devices, hotplug, Bluetooth, USB, input events, sensors | udev, BlueZ, evdev |
 | `Display` and `Audio` | Surfaces to draw on, refresh rate, audio out and in | DRM/KMS or Wayland, PipeWire |
 | `Power` | Battery state, on-AC, sleep and wake, thermal state | UPower, sysfs via the platform crate only |
