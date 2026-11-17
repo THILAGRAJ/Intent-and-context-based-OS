@@ -21,10 +21,18 @@ The design doc already points this way in section 6: "no app grid and no cards o
    Its output is a full `SurfaceTree` for that device, plus `Patch` messages tagged with their cause.
 3. **The composer must keep the screen rules from section 6.11:** exactly one task leads; deadlines always show a draining bar; nothing disappears, it moves back; every change starts from its cause; Ask is one tap or word away; Companion actions show undo.
 4. **Safety rules stay deterministic.** Fixed parts, prices before payment and `confirm: always` steps appear in every composition and cannot be removed by a Lens, a prediction or a model.
-5. **First composer is rule-based and deterministic** (same inputs give the same screen) so it can be tested; learned ranking or layout models can be added behind the same interface later, with the same invariant tests.
+5. **The composer works on the person's whole device ensemble, not one screen.** In every concept video ([scenes.md](../design/scenes.md)) two devices show complementary parts of the same moment, for example the TV running the race while the watch shows the delivery countdown. The composer assigns each task to the best device and composes all screens together. A device may point to another ("Aanya's homework is on the kitchen tablet").
+6. **Interruptions are timed to natural breaks.** The Gate holds a task until a break point the composer can see: a recipe step settles, a lap ends, a meeting finishes, focus ends. Now-level alerts (family, fraud, leave-now) still break through.
+7. **Anticipation fills and fits the screen.** Predictions place prepared items (deck on the room screen, contract downloaded for the flight) and fit content to the time available (a 35 s video for the last minute of a ride).
+8. **Tasks are linked by the things they mention.** When two tasks refer to the same entity (the shoe in the reel and the shoe being considered), the composer shows the link.
+9. **Screen wording is generated for the moment** ("40 g lighter than yours", "you speak third, after Priya and Dev", "11 more summarised"). The Companion writes it; each block has a plain deterministic fallback, and generated wording can never change prices, fixed parts or confirmation steps.
+10. **Audio and haptics are part of the composition.** The music is lowered while a reel plays, the update is read into earbuds, and the watch taps at the right moment.
+11. **Transitions pull focus.** When the leader changes, the screen softens into blur tinted with the incoming task's light and sharpens on the new composition. Light blooms from the cause (a ripple at a touch). Each task carries its own ambient colour.
+12. **First composer is rule-based and deterministic** (same inputs give the same screen) so it can be tested; learned ranking or layout models can be added behind the same interface later, with the same invariant tests.
 
 ## Consequences
 
 - Apps cannot rely on a pixel layout; they describe meaning and the composer decides placement.
 - Testing moves from "card X looks like this" to scenario tests (the design doc's scenes 6.5 to 6.9) and invariant tests over random inputs.
+- The Moment model holds every live task of the person across all their devices, so the composer can split one moment across a TV and a watch.
 - The anticipator becomes a first-class component from P3, not only part of the Space switcher.
