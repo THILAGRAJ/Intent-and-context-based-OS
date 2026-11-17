@@ -62,19 +62,19 @@ fn wait_for(r: &mut BufReader<TcpStream>, needle: &str) -> String {
 }
 
 #[test]
-fn input_from_phone_reaches_tv() {
+fn asking_on_phone_recomposes_every_device() {
     let (_hub, addr) = start();
     let mut phone = subscribe(&addr, "phone");
-    wait_for(&mut phone, "\"kind\":\"phone\"");
+    wait_for(&mut phone, "Feather Run 3");
     let mut tv = subscribe(&addr, "tv");
     wait_for(&mut tv, "event: hello");
-    wait_for(&mut phone, "\"kind\":\"tv\"");
+    wait_for(&mut tv, "event: screen");
 
     let resp = request(&addr, "POST /input?device=phone HTTP/1.1", "read my update");
-    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
-    let line = wait_for(&mut tv, "read my update");
-    assert!(line.contains("\"from\":\"phone\""), "{line}");
-    wait_for(&mut phone, "read my update");
+    assert!(resp.contains("\"known\":true"), "{resp}");
+    let line = wait_for(&mut phone, "asked for standup");
+    assert!(line.contains("\"leader\":{\"id\":\"standup\""), "{line}");
+    wait_for(&mut tv, "on your phone");
 }
 
 #[test]

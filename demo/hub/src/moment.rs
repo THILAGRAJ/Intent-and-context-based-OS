@@ -1,0 +1,154 @@
+//! The Moment model: every live task of the person, with what the composer needs to rank it.
+
+/// One live task. Apps never send layout, only these facts (see ADR 0007).
+#[derive(Clone, Debug)]
+pub struct Task {
+    pub id: &'static str,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub actions: Vec<&'static str>,
+    /// Ambient light colour for this task.
+    pub light: &'static str,
+    /// Default importance, 0 to 9.
+    pub importance: u32,
+    /// Absolute deadline in seconds, if any.
+    pub deadline: Option<u64>,
+    /// Device kinds this task can lead on; empty means any.
+    pub fits: Vec<&'static str>,
+    /// Held at the Gate until a natural break.
+    pub held: bool,
+    /// Now-level alert (family, fraud, leave-now): always leads, never held.
+    pub now_level: bool,
+    /// When the person last touched or asked for it.
+    pub last_touch: Option<u64>,
+    /// Words that let a spoken or typed input refer to this task.
+    pub keywords: Vec<&'static str>,
+}
+
+impl Task {
+    pub fn new(id: &'static str, title: &str, light: &'static str, importance: u32) -> Self {
+        Task {
+            id,
+            title: title.into(),
+            lines: vec![],
+            actions: vec![],
+            light,
+            importance,
+            deadline: None,
+            fits: vec![],
+            held: false,
+            now_level: false,
+            last_touch: None,
+            keywords: vec![],
+        }
+    }
+
+    pub fn fits(&self, kind: &str) -> bool {
+        self.fits.is_empty() || self.fits.contains(&kind)
+    }
+
+    /// Rank for leading. Now-level beats a recent touch, which beats a near deadline,
+    /// which beats importance.
+    pub fn score(&self, now: u64) -> u64 {
+        let mut s = u64::from(self.importance) * 100;
+        if let Some(d) = self.deadline {
+            let left = d.saturating_sub(now);
+            s += 900u64.saturating_sub(left / 2); // within 30 minutes it starts to climb
+        }
+        if let Some(t) = self.last_touch {
+            s += 5_000u64.saturating_sub(now.saturating_sub(t) * 10);
+        }
+        if self.now_level {
+            s += 100_000;
+        }
+        s
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Moment {
+    pub tasks: Vec<Task>,
+    /// What caused the latest change, shown on screen ("you touched the reel").
+    pub cause: String,
+}
+
+impl Moment {
+    /// Find the task an input refers to: `touch:<id>`, or a keyword in the text.
+    pub fn resolve(&self, input: &str) -> Option<usize> {
+        if let Some(id) = input.strip_prefix("touch:") {
+            return self.tasks.iter().position(|t| t.id == id);
+        }
+        let lower = input.to_lowercase();
+        self.tasks
+            .iter()
+            .position(|t| t.keywords.iter().any(|k| lower.contains(k)))
+    }
+
+    /// Apply an input from a device: the referenced task becomes the person's focus.
+    pub fn apply_input(&mut self, from: &str, input: &str, now: u64) -> bool {
+        match self.resolve(input) {
+            Some(i) => {
+                let t = &mut self.tasks[i];
+                t.last_touch = Some(now);
+                t.held = false;
+                let verb = if input.starts_with("touch:") {
+                    "touched"
+                } else {
+                    "asked for"
+                };
+                self.cause = format!("you {verb} {} on your {from}", t.title.to_lowercase());
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The first moment of the cab ride scene (docs/design/scenes.md, scene 1), 14 minutes out.
+pub fn cab_ride(now: u64) -> Moment {
+    let min = |m: u64| now + m * 60;
+    let mut shoe = Task::new("shoe", "Feather Run 3", "#ff9a5a", 6);
+    shoe.lines = vec![
+        "₹8,999 · 212 g, 40 g lighter than yours · 4.6★".into(),
+        "10 min left to order for Friday".into(),
+    ];
+    shoe.actions = vec!["Buy"];
+    shoe.deadline = Some(min(10));
+    shoe.fits = vec!["phone", "laptop", "tablet"];
+    shoe.keywords = vec!["shoe", "feather"];
+
+    let mut ride = Task::new("ride", "Ride to the office", "#5aa9ff", 5);
+    ride.lines = vec!["14 min · KA 01 AB 4321 · Ravi".into(), "Fare ₹312".into()];
+    ride.actions = vec!["Share trip", "Call"];
+    ride.deadline = Some(min(14));
+    ride.keywords = vec!["ride", "cab", "driver"];
+
+    let mut reel = Task::new("reel", "10K pacing", "#ffcf5a", 3);
+    reel.lines = vec!["Reel paused at 0:25".into()];
+    reel.actions = vec!["Play"];
+    reel.fits = vec!["phone", "tablet", "tv", "laptop"];
+    reel.keywords = vec!["reel", "video", "pacing"];
+
+    let mut standup = Task::new("standup", "Standup at 10:00", "#9b7bff", 4);
+    standup.lines = vec!["Your three points are ready".into()];
+    standup.actions = vec!["Read my update"];
+    standup.deadline = Some(min(23));
+    standup.fits = vec!["phone", "laptop"];
+    standup.keywords = vec!["update", "standup"];
+
+    let mut arun = Task::new("arun", "Arun: move the review?", "#9b7bff", 2);
+    arun.lines = vec!["Suggested reply: Yes".into()];
+    arun.actions = vec!["Yes", "Suggest a time"];
+    arun.held = true;
+    arun.keywords = vec!["arun", "review"];
+
+    let mut music = Task::new("music", "Morning run mix", "#5affc8", 1);
+    music.lines = vec!["Playing in earbuds".into()];
+    music.fits = vec!["watch", "phone"];
+    music.keywords = vec!["music", "song"];
+
+    Moment {
+        tasks: vec![shoe, ride, reel, standup, arun, music],
+        cause: "14 min to the office".into(),
+    }
+}

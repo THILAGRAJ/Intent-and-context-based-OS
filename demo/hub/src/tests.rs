@@ -21,3 +21,110 @@ fn only_known_device_kinds() {
     assert!(!valid_kind("toaster"));
     assert!(!valid_kind("tv\n"));
 }
+
+mod composer {
+    use crate::compose::{Device, Screen, compose};
+    use crate::moment::{Moment, cab_ride};
+
+    const NOW: u64 = 1_000_000;
+
+    fn devs(kinds: &[&str]) -> Vec<Device> {
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| Device {
+                id: i as u64 + 1,
+                kind: k.to_string(),
+            })
+            .collect()
+    }
+
+    /// The rules every composition must keep, whatever the inputs.
+    fn check_invariants(m: &Moment, d: &[Device], screens: &[Screen]) {
+        assert_eq!(screens.len(), d.len(), "one screen per device");
+        for t in &m.tasks {
+            let shown = screens
+                .iter()
+                .any(|s| s.leader == t.id || s.rest.iter().any(|p| p.task == t.id));
+            assert_eq!(shown, !t.held, "task {} placement", t.id);
+        }
+        for s in screens {
+            assert!(s.rest.iter().all(|p| p.task != s.leader), "leader repeated");
+            let held: usize = m.tasks.iter().filter(|t| t.held).count();
+            assert!(s.held == 0 || s.held == held);
+        }
+    }
+
+    #[test]
+    fn cab_ride_phone_and_watch() {
+        let m = cab_ride(NOW);
+        let d = devs(&["watch", "phone"]);
+        let s = compose(&m, &d, NOW);
+        check_invariants(&m, &d, &s);
+        let phone = s.iter().find(|s| s.device == 2).unwrap();
+        assert_eq!(
+            phone.leader, "shoe",
+            "the order deadline leads on the phone"
+        );
+        assert_eq!(phone.held, 1, "Arun's request waits");
+        let watch = s.iter().find(|s| s.device == 1).unwrap();
+        assert_ne!(watch.leader, "shoe", "the shoe cannot lead on a watch");
+    }
+
+    #[test]
+    fn touch_and_ask_change_the_leader_with_a_cause() {
+        let mut m = cab_ride(NOW);
+        let d = devs(&["phone"]);
+        assert!(m.apply_input("phone", "touch:reel", NOW + 180));
+        assert_eq!(compose(&m, &d, NOW + 180)[0].leader, "reel");
+        assert!(m.cause.contains("touched"));
+        assert!(m.apply_input("phone", "Read my update", NOW + 360));
+        assert_eq!(compose(&m, &d, NOW + 360)[0].leader, "standup");
+        assert!(!m.apply_input("phone", "hello", NOW + 400));
+    }
+
+    #[test]
+    fn now_level_leads_everywhere() {
+        let mut m = cab_ride(NOW);
+        m.tasks[5].now_level = true;
+        let d = devs(&["phone", "tv", "watch"]);
+        let s = compose(&m, &d, NOW);
+        check_invariants(&m, &d, &s);
+        assert!(s.iter().all(|s| s.leader == "music"));
+    }
+
+    #[test]
+    fn same_inputs_same_screens() {
+        let m = cab_ride(NOW);
+        let d = devs(&["tv", "phone", "watch", "laptop"]);
+        assert_eq!(compose(&m, &d, NOW), compose(&m, &d, NOW));
+    }
+
+    #[test]
+    fn invariants_hold_over_random_moments() {
+        let kinds = ["phone", "watch", "tv", "tablet", "laptop"];
+        let mut seed = 0x2545_f491_u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for _ in 0..500 {
+            let mut m = cab_ride(NOW);
+            for t in &mut m.tasks {
+                t.importance = next(10) as u32;
+                t.held = next(5) == 0;
+                t.deadline = (next(2) == 0).then(|| NOW + next(3_000));
+                t.last_touch = (next(4) == 0).then(|| NOW - next(600));
+            }
+            let n = 1 + next(4) as usize;
+            let picked: Vec<&str> = (0..n).map(|_| kinds[next(5) as usize]).collect();
+            let d = devs(&picked);
+            let s = compose(&m, &d, NOW);
+            if m.tasks.iter().all(|t| t.held) {
+                assert!(s.is_empty());
+            } else {
+                check_invariants(&m, &d, &s);
+            }
+        }
+    }
+}
