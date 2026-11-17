@@ -13,7 +13,8 @@ At the end, a developer or home-lab user installs Fabric on a mini PC, pairs pho
 - **Compatibility only at the edges.** Adapters connect Fabric to existing apps and services (HTTP services, MCP servers, AI model APIs, Matter and Home Assistant, file shares, browsers, later Android and Windows apps). Nothing from them shapes the core.
 - **Kernel-agnostic on Linux** ([ADR 0001](adr/0001-kernel-agnostic-platform-layer.md)). All OS access goes through Fabric's platform layer, with Linux first and a conformance suite for any other kernel.
 - **Screens are generated, not cards** ([ADR 0002](adr/0002-generative-screen-composition.md)). A composer builds whole screens per moment across the person's devices, from what they are doing, their context and what they will likely need next.
-- **Language:** Rust for everything in Fabric Core, with the standard library, audited crypto primitives and test tools only.
+- **Product first.** The design doc is AI-generated input, not a spec. Names, components and flows in it can be changed whenever the person's experience calls for it, and every phase ends in something a person can see or feel, not only an internal milestone.
+- **Languages** ([ADR 0004](adr/0004-languages.md)): Rust for everything Fabric runs (core, VM, composer, renderer, model interface, future kernel and firmware); our own screen language and, later, our own app language, both with Rust compilers; a Rust app SDK first; the browser presenter in Rust compiled to WebAssembly with a thin TypeScript shell; Kotlin and Swift only for thin Android and Apple shells; Python only for model research, never on devices; TypeScript for the second implementation of each spec.
 
 ## Fabric specs
 
@@ -28,7 +29,7 @@ At the end, a developer or home-lab user installs Fabric on a mini PC, pairs pho
 | FSF: Store Format | On-disk log, content-addressed objects, indexes, encryption at rest | P3 |
 | FCP: Capability Protocol | Describing, discovering and invoking actions; streaming results; consent; confirmation; undo; idempotency | P4 |
 | FAM: App Model | App package, permissions, app interface (ABI), the Fabric VM sandbox | P4 |
-| Weft and Moment model | Building blocks, Lenses, Spaces, tasks, context, predictions | P5 |
+| Weft (screen language) and Moment model | How apps describe their pieces (data, actions, importance, what can never be hidden), Lenses, Spaces, tasks, context, predictions; the name is a working name | P5 |
 | FSP: Surface Protocol | Composed screens, patches, transitions, causes, device ensembles | P6 |
 | FIP: Intent and Plan | Asks to intent graphs to checked plans; the Check policy language | P7 |
 | FMI: Model Interface | How Fabric talks to any AI model: structured inputs and outputs, streaming, privacy class, cost | P7 |
