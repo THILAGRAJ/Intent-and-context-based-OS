@@ -2,11 +2,12 @@
 
 _As of 2026-11-17. Source design: [design/fabric-design.md](design/fabric-design.md)._
 
-We build the first roadmap stage from the design doc, the **Software preview**, in nine phases (P0 to P8) over about 27 weeks. Each phase ships as its own pull request (or a few) with tests. At the end, a developer or home-lab user can install Fabric Core on a mini PC, pair a phone or laptop browser, see an adaptive Canvas, and ask the Companion to do things through checked capabilities.
+We build the first roadmap stage from the design doc, the **Software preview**, in nine phases (P0 to P8) over about 28 weeks. Each phase ships as its own pull request (or a few) with tests. At the end, a developer or home-lab user can install Fabric Core on a mini PC, pair a phone or laptop browser, see an adaptive Canvas, and ask the Companion to do things through checked capabilities.
 
 - **Starting point:** the repository held only a README and the Apache-2.0 licence, so everything is new code.
 - **Stack, as the design doc says:** Rust (tokio) for Fabric Core, Protocol Buffers over QUIC, Noise XX pairing, CRDT sync with BLAKE3 blobs and SQLite, WebAssembly components for apps, Weft for screens.
 - **Kernel: Linux now, replaceable later.** Every OS call goes through a platform abstraction layer (Rust traits) with a Linux implementation first; no Linux-specific code outside it, and apps stay WebAssembly against Fabric APIs. Any kernel port must pass a conformance suite. See [ADR 0001](adr/0001-kernel-agnostic-platform-layer.md).
+- **Screens are generated, not cards.** Fabric composes each whole screen on the fly from what the person is doing, their context and what they will likely need next. Weft parts are building blocks for that composer, never fixed cards or app-drawn layouts. See [ADR 0002](adr/0002-generative-screen-composition.md).
 - **One recommended change:** the first Presenter is a web presenter in TypeScript (the doc's "any browser, universal fallback"), so every device works from P4. The native Rust + wgpu Presenter follows after the preview.
 - **Out of this plan:** paid features, own hardware, thin OS images, firmware and legacy app streaming (listed below so nothing is lost).
 
@@ -17,7 +18,8 @@ We build the first roadmap stage from the design doc, the **Software preview**, 
 | Platform abstraction layer | Traits for process and sandbox, storage, network, devices and input, display and audio, power, keystore and crypto, clock, update; Linux implementation; conformance suite | Other kernel ports, Fabric microkernel (research track) |
 | Trust and identity, Transport | Device keys, QR pairing (Noise XX), QUIC links, mDNS discovery, `Hello` handshake | BLE and UWB discovery, Flick, tunnel home |
 | Vault and Sync engine | CRDT documents, BLAKE3 blobs, SQLite index, data classes | Partial replication across many nodes, encrypted cloud backup |
-| Weft, Surface engine | Cards, parts, layouts, Lenses, Spaces; compiler, checker, Surface trees and patches | Language server, Companion-written Lenses |
+| Weft, Screen composer (the doc's Surface engine) | Weft building blocks (typed parts, actions, reshape rules, tags), Lenses, Spaces; Moment model; rule-based anticipation; composer that generates a full screen per moment and device; Surface trees and patches with cause | Language server, Companion-written Lenses, learned layout models |
+| Context and anticipation | Simulated signals in P3; habits and calendar prediction with pre-fetch in P7 | Real phone sensors, wellbeing signals (opt-in) |
 | Presenter and Shell | Web presenter: Canvas (Core, Orbit, Horizon), Ask, Moments, depth style | Native Rust + wgpu presenter, Android and iOS shells, watch and glasses |
 | Capability registry, Runtime host | Manifests checked against JSON Schema, Wasm components in wasmtime | Developer store, signed publishing |
 | Companion | Text Asks; Understand, Plan, Check, Run, Show, Remember; OpenAI-compatible AI endpoint on the hub | Local speech, camera input, on-phone small model |
@@ -35,16 +37,16 @@ Each phase ends with something runnable, and each later phase builds only on mer
 | **P0 Foundations** | 0–2 | Monorepo skeleton (`spec/`, `core/`, `weft/`, `presenter/`, `tools/`, `docs/adr/`), Rust workspace, GitHub Actions CI (fmt, clippy, tests, audit), first ADRs; `core/platform` traits, `core/platform-linux`, `tools/conformance` skeleton, and a CI check that bans kernel-specific code outside platform crates | CI green; `cargo run -p fabric-hub` prints its version; conformance suite passes on Linux; a deliberate `libc` call in a core crate fails CI |
 | **P1 Trust and Transport** | 2–5 | Device identity keys and certificates, QR pairing with Noise XX, QUIC with mutual TLS and separate streams, mDNS discovery, `Hello` handshake, hub tables `people` and `nodes` | Two fake devices pair with a hub, exchange `Hello`, and survive a network drop |
 | **P2 Vault and Sync** | 5–8 | Automerge CRDT documents, BLAKE3 content-addressed blobs, SQLite `vault_index`, data classes (Health, Finance, Personal, Work), slice grants | Two nodes edit offline and merge with no conflicts; a duplicate file is stored once |
-| **P3 Weft and Surface engine** | 8–12 | Weft parser, type checker and formatter for cards, Lenses and Spaces; capability manifest JSON Schema; Surface engine building a `SurfaceTree` per device class and emitting `Patch` messages | The bank card example (10.2) renders a correct tree for watch, phone and wide; a Lens cannot hide a fixed part |
-| **P4 Web presenter and Shell** | 12–16 | Browser presenter drawing Surface trees and applying patches; Canvas (Core, Orbit, Horizon); Ask bar; Moments (Now, Soon, Later); depth style and countdown bars; offline last-tree cache | A paired browser shows a live Canvas that updates in place, and marks stale data when the hub is gone |
-| **P5 Capabilities, Runtime host, Timeline** | 16–19 | Capability registry, wasmtime component host, two sample apps (notes, mock ride service), consent tokens, Timeline with undo handles, tables `capabilities` and `timeline` | A sample app's action runs sandboxed and the Timeline shows it with a working undo |
-| **P6 Companion and AI endpoint** | 19–23 | OpenAI-compatible endpoint on the hub over Ollama / llama.cpp; pipeline Understand → Plan (typed capability graph) → Check (deterministic policy code) → Run → Show → Remember; confirmation screens | "Book a ride to the office" produces a plan, Check asks for confirmation before cost; the model alone can never spend or send |
-| **P7 Scheduler, Context, Spaces** | 23–25 | Placement scheduler with data-class filters and the cost formula from 10.11, priority classes, `jobs` table; context engine with simulated signals; Space rules (Home, Work, Drive, Focus) with one-tap undo banners | A Health-tagged job is never placed off the hub; connecting "Car-BT" switches to Drive within 2 s |
-| **P8 Preview release** | 25–27 | Installer and container image, signed releases, update check, developer docs and app template, onboarding by conversation (first version) | A new user installs on a mini PC in under 15 minutes from the docs and pairs a phone browser |
+| **P3 Weft and Screen composer** | 8–13 | Weft parser, checker and formatter for building blocks (typed parts with data, actions, reshape rules, tags), Lenses and Spaces; manifest JSON Schema. **Moment model:** every live task with its intent, deadline, data class, last touch and cause. **Context model** from simulated signals (place, time, motion, connected devices, calendar). **Anticipator interface** with a first rule-based version (deadlines, calendar, next step of an active Thread) returning predicted next needs with confidence. **Composer:** scores each task for relevance now and soon, picks exactly one leading task, places and sizes the rest by depth, light and countdown, and generates a full `SurfaceTree` for the device's size, inputs and Lens; emits `Patch` messages tagged with their cause (touch, voice, time, place) | The cab-ride scene from section 6.5 is reproduced from data: the same four tasks give a different full screen at minutes 14, 11, 8 and arrival. The same Ask gives different screens for different contexts and predicted next steps, and on watch vs phone vs TV. Exactly one task leads, deadlines always show a bar, nothing disappears, fixed parts and confirmations survive every composition and Lens |
+| **P4 Web presenter and Shell** | 13–17 | Browser presenter that draws composed screens with no boxes: depth, light colour per task, focus pull, countdown bars, and item-by-item flowing motion that starts from the cause; Ask always one tap away; the Gate sorting alerts into Now, Soon, Later; offline last-screen cache | A paired browser shows the screen re-composing live as context and predictions change, motion starts from its cause, and stale data is marked when the hub is gone |
+| **P5 Capabilities, Runtime host, Timeline** | 17–20 | Capability registry, wasmtime component host, two sample apps (notes, mock ride service), consent tokens, Timeline with undo handles, tables `capabilities` and `timeline` | A sample app's action runs sandboxed and the Timeline shows it with a working undo |
+| **P6 Companion and AI endpoint** | 20–24 | OpenAI-compatible endpoint on the hub over Ollama / llama.cpp; pipeline Understand → Plan (typed capability graph) → Check (deterministic policy code) → Run → Show → Remember; confirmation screens | "Book a ride to the office" produces a plan, Check asks for confirmation before cost; the model alone can never spend or send |
+| **P7 Anticipation, Scheduler, Spaces** | 24–26 | Placement scheduler with data-class filters and the cost formula from 10.11, priority classes, `jobs` table; learned anticipation from Timeline habits and calendar (for example pre-loading Drive before an 8:40 departure) feeding the composer; Space rules (Home, Work, Drive, Focus) with one-tap undo banners | A Health-tagged job is never placed off the hub; connecting "Car-BT" switches to Drive within 2 s; on recorded day traces the anticipator's top prediction is right often enough to pre-compose the next screen |
+| **P8 Preview release** | 26–28 | Installer and container image, signed releases, update check, developer docs and app template, onboarding by conversation (first version) | A new user installs on a mini PC in under 15 minutes from the docs and pairs a phone browser |
 
-**Gates you can try yourself:** devices pair (week 5) · live Canvas in a browser (week 16) · installable preview, protocol v1 (week 27).
+**Gates you can try yourself:** devices pair (week 5) · live generated screens in a browser (week 17) · installable preview, protocol v1 (week 28).
 
-Durations assume one developer working with Claude. With more people, P3 to P5 can run in parallel and the preview lands around week 19.
+Durations assume one developer working with Claude. With more people, P3 to P5 can run in parallel and the preview lands around week 20.
 
 **Later research track (outside this plan):** a capability-based Fabric microkernel in Rust for our own devices, and legacy app compatibility on non-Linux kernels (Windows apps via Wine or Proton, Android apps via containers, streaming from the hub as the universal fallback). See ADR 0001.
 
@@ -58,7 +60,9 @@ Every pull request must pass the CI gates below before merge, and every phase ad
 | --- | --- | --- | --- |
 | Unit tests | Each crate's logic | `cargo test` | Every PR |
 | Property tests | CRDT merges converge in any order; a `Patch` applied to an old tree equals the new tree | `proptest` | Every PR |
-| Snapshot tests | Surface trees for each card on each device class, with and without Lenses | `insta` | Every PR |
+| Composition scenario tests | The doc's scenes (6.5 cab ride, 6.6 gaming, 6.7 office, 6.8 kitchen, 6.9 airport) scripted as timed context, task and prediction events; each moment's generated screen checked against expected leader and order, and snapshotted per device | `insta` plus a scenario runner in `tools/scenarios` | Every PR |
+| Composer invariant tests | For random tasks, contexts, predictions, devices and Lenses: exactly one leader, nothing dropped, every deadline has a bar, fixed parts and confirmations present, layout fits the screen, same input gives the same screen | `proptest` | Every PR |
+| Anticipation evals | Recorded and synthetic day traces; top prediction accuracy and how often pre-composed screens were used | `tools/evals` | Nightly from P7 |
 | Fuzzing | Weft parser, protobuf decoding, pairing messages never crash | `cargo-fuzz` | Nightly, 30 min |
 | Protocol compatibility | `.proto` changes never break older nodes | `buf breaking` | PRs touching `spec/` |
 | Multi-node simulation | Hub plus fake phone, laptop and car nodes on a simulated network with drops and delays | `tools/fakes` harness | Every PR |
@@ -66,7 +70,7 @@ Every pull request must pass the CI gates below before merge, and every phase ad
 | Kernel-independence check | No `libc`, `nix`, `rustix`, `/proc`, `/sys` or `cfg(target_os)` outside platform crates | `cargo-deny` bans plus a lint script | Every PR |
 | Policy tests | Money, messages, deletions and new-party sharing always need confirmation; Health never leaves the hub; fixed parts cannot be hidden | Table-driven Rust tests | Every PR |
 | Companion evals | 100+ written Asks scored for correct plans; zero unchecked actions allowed | `tools/evals` with a local model | Nightly and before release |
-| Browser end-to-end | Pairing, Canvas updates, Ask, confirmation screens, offline stale view | Playwright plus screenshot comparison | PRs touching `presenter/` |
+| Browser end-to-end | Pairing, live re-composition, motion from the cause, Ask, confirmation screens, offline stale view | Playwright plus screenshot comparison | PRs touching `presenter/` |
 | Performance | Version 1 targets from section 9.9 | `criterion` benches, load tests | Nightly, with trend |
 | Security | Vulnerable crates, licence rules, secret scanning, threat-model review per phase | `cargo-audit`, `cargo-deny`, GitHub secret scanning | Every PR; review at phase end |
 
@@ -75,6 +79,7 @@ Performance targets checked from P6 onward (section 9.9):
 - Ask to first response at home: under 1 second for simple requests.
 - Space switch on arrival: under 2 seconds.
 - Surface patch from hub to browser on the home network: under 300 ms.
+- Re-composing a screen after a context change: under 100 ms on the hub (proposed target, not in the design doc).
 - 10 to 15 connected devices per hub without slowing interactive jobs.
 
 ## Deployment plan
