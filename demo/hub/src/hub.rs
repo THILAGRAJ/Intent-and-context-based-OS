@@ -1,15 +1,26 @@
-//! The ensemble: every simulated device connected to the hub, and fan-out of events to them.
+//! The ensemble: every simulated device connected to the hub, the live Moment,
+//! and sending each device its own composed screen.
 
+use crate::compose::{Device as Slot, compose};
 use crate::http::sse_frame;
 use crate::json::esc;
+use crate::moment::Moment;
+use crate::screen::screen_json;
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const KINDS: [&str; 5] = ["phone", "watch", "tv", "tablet", "laptop"];
 
 pub fn valid_kind(k: &str) -> bool {
     KINDS.contains(&k)
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 struct Device {
@@ -18,20 +29,28 @@ struct Device {
     stream: TcpStream,
 }
 
-#[derive(Default)]
 pub struct Hub {
     inner: Mutex<Inner>,
 }
 
-#[derive(Default)]
 struct Inner {
     next_id: u64,
-    seq: u64,
     devices: Vec<Device>,
+    moment: Moment,
 }
 
 impl Hub {
-    /// Add a device whose SSE stream is already open, then tell everyone the new ensemble.
+    pub fn new(moment: Moment) -> Self {
+        Hub {
+            inner: Mutex::new(Inner {
+                next_id: 0,
+                devices: vec![],
+                moment,
+            }),
+        }
+    }
+
+    /// Add a device whose SSE stream is already open, then recompose every screen.
     pub fn join(&self, kind: &str, stream: TcpStream) -> u64 {
         let mut g = self.inner.lock().unwrap();
         g.next_id += 1;
@@ -42,45 +61,37 @@ impl Hub {
             stream,
         });
         let hello = format!("{{\"id\":{id},\"kind\":{}}}", esc(kind));
-        let last = g.devices.len() - 1;
         let frame = sse_frame("hello", &hello);
+        let last = g.devices.len() - 1;
         if g.devices[last].stream.write_all(frame.as_bytes()).is_err() {
             g.devices.pop();
         }
-        Self::send_ensemble(&mut g);
+        Self::refresh(&mut g);
         id
     }
 
-    /// Record an input from one device and send it to all, as the cause of the next change.
-    pub fn input(&self, from: &str, text: &str) -> u64 {
+    /// An input from one device changes the Moment; every screen is recomposed.
+    /// Returns whether the input referred to a known task.
+    pub fn input(&self, from: &str, text: &str) -> bool {
         let mut g = self.inner.lock().unwrap();
-        g.seq += 1;
-        let data = format!(
-            "{{\"seq\":{},\"from\":{},\"text\":{}}}",
-            g.seq,
-            esc(from),
-            esc(text)
-        );
-        Self::broadcast(&mut g, "input", &data);
-        g.seq
+        let known = g.moment.apply_input(from, text, now());
+        if !known {
+            g.moment.cause = format!("you said \"{text}\" on your {from}");
+        }
+        Self::refresh(&mut g);
+        known
     }
 
-    /// Keep-alive comment; also finds devices whose window was closed.
-    pub fn ping(&self) {
+    /// Keep-alive comment and periodic recompose (deadlines move on their own).
+    pub fn tick(&self) {
         let mut g = self.inner.lock().unwrap();
-        let before = g.devices.len();
         g.devices
             .retain_mut(|d| d.stream.write_all(b": ping\n\n").is_ok());
-        if g.devices.len() != before {
-            Self::send_ensemble(&mut g);
-        }
+        Self::refresh(&mut g);
     }
 
     pub fn ensemble_json(&self) -> String {
-        Self::ensemble(&self.inner.lock().unwrap())
-    }
-
-    fn ensemble(g: &Inner) -> String {
+        let g = self.inner.lock().unwrap();
         let items: Vec<String> = g
             .devices
             .iter()
@@ -89,19 +100,32 @@ impl Hub {
         format!("[{}]", items.join(","))
     }
 
-    fn send_ensemble(g: &mut Inner) {
-        let data = Self::ensemble(g);
-        Self::broadcast(g, "ensemble", &data);
-    }
-
-    /// Write to every device; drop the ones that fail and, if any did, resend the ensemble.
-    fn broadcast(g: &mut Inner, event: &str, data: &str) {
-        let frame = sse_frame(event, data);
-        let before = g.devices.len();
-        g.devices
-            .retain_mut(|d| d.stream.write_all(frame.as_bytes()).is_ok());
-        if g.devices.len() != before && event != "ensemble" {
-            Self::send_ensemble(g);
+    /// Compose for the current ensemble and send each device its screen.
+    /// Devices that fail are dropped and the rest are composed again without them.
+    fn refresh(g: &mut Inner) {
+        loop {
+            let t = now();
+            let slots: Vec<Slot> = g
+                .devices
+                .iter()
+                .map(|d| Slot {
+                    id: d.id,
+                    kind: d.kind.clone(),
+                })
+                .collect();
+            let screens = compose(&g.moment, &slots, t);
+            let before = g.devices.len();
+            let moment = &g.moment;
+            g.devices.retain_mut(|d| {
+                let Some(s) = screens.iter().find(|s| s.device == d.id) else {
+                    return true;
+                };
+                let frame = sse_frame("screen", &screen_json(s, moment, t));
+                d.stream.write_all(frame.as_bytes()).is_ok()
+            });
+            if g.devices.len() == before {
+                return;
+            }
         }
     }
 }

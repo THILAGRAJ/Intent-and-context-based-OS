@@ -5,12 +5,15 @@
 //! The hub keeps the ensemble of connected devices and sends every input to all of them.
 //! std only: no external crates.
 
+mod compose;
 mod http;
 mod hub;
 mod json;
+mod moment;
+mod screen;
 
 use http::{read_request, respond, start_sse};
-use hub::{Hub, valid_kind};
+use hub::{Hub, now, valid_kind};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
@@ -22,12 +25,12 @@ fn main() -> std::io::Result<()> {
     let addr = std::env::var("FABRIC_DEMO_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
     let listener = TcpListener::bind(&addr)?;
     println!("Fabric demo hub on http://{addr}/  (open /?device=phone and /?device=tv)");
-    let hub = Arc::new(Hub::default());
+    let hub = Arc::new(Hub::new(moment::cab_ride(now())));
     let pinger = hub.clone();
     thread::spawn(move || {
         loop {
-            thread::sleep(Duration::from_secs(10));
-            pinger.ping();
+            thread::sleep(Duration::from_secs(5));
+            pinger.tick();
         }
     });
     for stream in listener.incoming().flatten() {
@@ -65,12 +68,12 @@ fn handle(hub: &Hub, stream: TcpStream) -> std::io::Result<()> {
         }
         ("POST", "/input") if valid_kind(device) => {
             let text: String = req.body.trim().chars().take(200).collect();
-            let seq = hub.input(device, &text);
+            let known = hub.input(device, &text);
             respond(
                 &stream,
                 "200 OK",
                 "application/json",
-                &format!("{{\"seq\":{seq}}}"),
+                &format!("{{\"known\":{known}}}"),
             )
         }
         ("GET" | "POST", "/events" | "/input") => {

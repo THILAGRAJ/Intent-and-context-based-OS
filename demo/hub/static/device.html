@@ -18,10 +18,16 @@
   .blur #screen { filter:blur(10px) saturate(1.4); }
   #lead { position:absolute; inset:18% 8% auto 8%; font-size:1.8em; font-weight:600; }
   #cause { color:var(--dim); font-size:.6em; font-weight:400; display:block; margin-top:.4em; }
-  #edge { position:absolute; left:8%; right:8%; bottom:16%; color:var(--dim); filter:blur(.4px); }
+  #edge { position:absolute; left:8%; right:8%; bottom:16%; color:var(--dim); }
   #ask { position:absolute; left:8%; right:8%; bottom:5%; display:flex; gap:.5em; }
   #ask input { flex:1; background:#ffffff14; border:0; border-radius:99px; color:var(--fg); padding:.6em 1em; font:inherit; }
   .watch #ask, .watch #edge { display:none; } .watch #lead { inset:30% 14% auto 14%; text-align:center; font-size:1.3em; }
+  #lead .lines { font-size:.55em; font-weight:400; color:var(--fg); opacity:.85; }
+  .acts { display:flex; gap:.4em; margin-top:.5em; font-size:.5em; }
+  .acts span { background:#ffffff1f; border-radius:99px; padding:.35em .9em; }
+  .bar { height:4px; border-radius:2px; background:#ffb84d; margin-top:.6em; transition:width 1s linear; }
+  #edge div { cursor:pointer; padding:.2em 0; transition:opacity .4s, filter .4s; }
+  #edge small { opacity:.7; }
   .ripple { position:absolute; width:20px; height:20px; margin:-10px; border-radius:50%;
     background:var(--light); animation:rip .7s ease-out forwards; pointer-events:none; }
   @keyframes rip { to { transform:scale(18); opacity:0; } }
@@ -29,7 +35,7 @@
 </head>
 <body>
 <div id="screen">
-  <div id="lead">Connecting to hub…<span id="cause"></span></div>
+  <div id="lead"><div id="title">Connecting to hub…</div><div id="body"></div><span id="cause"></span></div>
   <div id="edge"></div>
   <form id="ask"><input id="q" placeholder="Ask or say something" autocomplete="off"></form>
 </div>
@@ -53,25 +59,45 @@ function ripple(at) {
   setTimeout(() => d.remove(), 800);
 }
 
-function lead(text, cause) {
-  document.body.classList.add("blur");
-  setTimeout(() => {
-    $("lead").firstChild.textContent = text;
-    $("cause").textContent = cause;
-    document.body.classList.remove("blur");
-  }, 350);
+let leaderId = null;
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+const mins = s => s >= 60 ? Math.ceil(s / 60) + " min" : s + " s";
+
+function draw(sc) {
+  const L = sc.leader;
+  $("title").textContent = L.title;
+  const body = $("body"); body.replaceChildren();
+  const lines = el("div", "", "lines");
+  L.lines.forEach(l => lines.appendChild(el("div", l)));
+  body.appendChild(lines);
+  if (L.actions.length) { const a = el("div", "", "acts"); L.actions.forEach(x => a.appendChild(el("span", x))); body.appendChild(a); }
+  if (L.deadline_in !== null) { const b = el("div", "", "bar"); b.style.width = Math.max(4, Math.min(100, L.deadline_in / 18)) + "%"; body.appendChild(b); }
+  $("cause").textContent = sc.cause;
+  document.documentElement.style.setProperty("--light", L.light);
+  const edge = $("edge"); edge.replaceChildren();
+  sc.rest.forEach(r => {
+    const d = el("div", r.title + (r.deadline_in !== null ? " · " + mins(r.deadline_in) : ""));
+    if (r.leads_on) d.appendChild(el("small", "  on your " + r.leads_on));
+    d.style.opacity = Math.max(.35, 1 - r.depth * .15);
+    d.style.filter = "blur(" + Math.min(2, (r.depth - 1) * .4) + "px)";
+    d.onclick = () => send("touch:" + r.id);
+    edge.appendChild(d);
+  });
+  if (sc.held) edge.appendChild(el("div", sc.held + " held until a break"));
+}
+
+function send(text) {
+  fetch("/input?device=" + encodeURIComponent(kind), { method: "POST", body: text });
 }
 
 const es = new EventSource("/events?device=" + encodeURIComponent(kind));
-es.addEventListener("hello", e => lead("This is your " + kind, "joined the hub as device " + JSON.parse(e.data).id));
-es.addEventListener("ensemble", e => {
-  const others = JSON.parse(e.data).map(d => d.kind).filter(k => k !== kind);
-  $("edge").textContent = others.length ? "Also here: " + others.join(", ") : "No other devices yet";
-});
-es.addEventListener("input", e => {
-  const m = JSON.parse(e.data);
-  if (m.from === kind && lastTouch) ripple(lastTouch);
-  lead(m.text, m.from === kind ? "you said this here" : "from your " + m.from);
+es.addEventListener("screen", e => {
+  const sc = JSON.parse(e.data);
+  if (sc.leader.id === leaderId) return draw(sc);
+  leaderId = sc.leader.id;
+  if (lastTouch) { ripple(lastTouch); lastTouch = null; }
+  document.body.classList.add("blur");
+  setTimeout(() => { draw(sc); document.body.classList.remove("blur"); }, 350);
 });
 es.onerror = () => { $("cause").textContent = "hub unreachable, retrying"; };
 
@@ -80,7 +106,7 @@ $("ask").addEventListener("submit", e => {
   const text = $("q").value.trim();
   if (!text) return;
   $("q").value = "";
-  fetch("/input?device=" + encodeURIComponent(kind), { method: "POST", body: text });
+  send(text);
 });
 </script>
 </body>
