@@ -1,86 +1,69 @@
-//! Fabric demo hub (mini-stage D1).
+//! Fabric demo hub (stages D1 to D3).
 //!
-//! Serves one page that becomes a simulated device (`/?device=phone`, `tv`, `watch`, ...).
-//! Each device window opens a Server-Sent Events stream to the hub and posts its inputs back.
-//! The hub keeps the ensemble of connected devices and sends every input to all of them.
-//! std only: no external crates.
+//! Devices join over the Fabric link (see the `fabric-link` crate): each sends `Hello` with
+//! its kind, gets its own composed screen whenever the moment changes, and sends inputs back.
+//! The link is plaintext and for a development network only, until the Fabric handshake
+//! lands; the hub listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
 
 mod compose;
-mod http;
 mod hub;
-mod json;
 mod moment;
-mod screen;
 
-use http::{read_request, respond, start_sse};
+use fabric_link::{Msg, recv};
 use hub::{Hub, now, valid_kind};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-const PAGE: &str = include_str!("../static/device.html");
-
 fn main() -> std::io::Result<()> {
-    let addr = std::env::var("FABRIC_DEMO_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let default = format!("127.0.0.1:{}", fabric_link::DEFAULT_PORT);
+    let addr = std::env::var("FABRIC_LINK_ADDR").unwrap_or(default);
     let listener = TcpListener::bind(&addr)?;
-    println!("Fabric demo hub on http://{addr}/  (open /?device=phone and /?device=tv)");
+    println!("Fabric demo hub: link on {addr}");
     let hub = Arc::new(Hub::new(moment::cab_ride(now())));
-    let pinger = hub.clone();
+    let ticker = hub.clone();
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_secs(5));
-            pinger.tick();
+            ticker.tick();
         }
     });
     for stream in listener.incoming().flatten() {
         let hub = hub.clone();
         thread::spawn(move || {
-            if let Err(e) = handle(&hub, stream) {
-                eprintln!("request failed: {e}");
+            if let Err(e) = serve(&hub, stream) {
+                eprintln!("device link closed: {e}");
             }
         });
     }
     Ok(())
 }
 
-fn handle(hub: &Hub, stream: TcpStream) -> std::io::Result<()> {
+/// One device's link: `Hello` first, then inputs until it disconnects.
+fn serve(hub: &Hub, mut stream: TcpStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let req = match read_request(&stream) {
-        Ok(r) => r,
-        // The client may already be gone (e.g. a port probe), so a failed reply is not an error.
-        Err(_) => {
-            let _ = respond(&stream, "400 Bad Request", "text/plain", "bad request");
-            return Ok(());
+    let kind = match recv(&mut stream)? {
+        Msg::Hello { kind, .. } if valid_kind(&kind) => kind,
+        _ => return Ok(()),
+    };
+    stream.set_read_timeout(None)?;
+    let sink = stream.try_clone()?;
+    // A frozen device must not block the hub while it holds its lock.
+    sink.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let id = hub.join(&kind, sink);
+    let result = loop {
+        match recv(&mut stream) {
+            Ok(Msg::Input { text }) => {
+                let text: String = text.trim().chars().take(200).collect();
+                hub.input(&kind, &text);
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e),
         }
     };
-    let device = req.param("device").unwrap_or("phone");
-    match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/") => respond(&stream, "200 OK", "text/html; charset=utf-8", PAGE),
-        ("GET", "/devices") => respond(&stream, "200 OK", "application/json", &hub.ensemble_json()),
-        ("GET", "/events") if valid_kind(device) => {
-            start_sse(&stream)?;
-            let sink = stream.try_clone()?;
-            // A frozen tab must not block the hub while it holds its lock.
-            sink.set_write_timeout(Some(Duration::from_secs(2)))?;
-            hub.join(device, sink);
-            Ok(())
-        }
-        ("POST", "/input") if valid_kind(device) => {
-            let text: String = req.body.trim().chars().take(200).collect();
-            let known = hub.input(device, &text);
-            respond(
-                &stream,
-                "200 OK",
-                "application/json",
-                &format!("{{\"known\":{known}}}"),
-            )
-        }
-        ("GET" | "POST", "/events" | "/input") => {
-            respond(&stream, "400 Bad Request", "text/plain", "unknown device")
-        }
-        _ => respond(&stream, "404 Not Found", "text/plain", "not found"),
-    }
+    hub.leave(id);
+    result
 }
 
 #[cfg(test)]

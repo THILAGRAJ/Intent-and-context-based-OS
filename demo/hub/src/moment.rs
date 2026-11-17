@@ -8,14 +8,16 @@ pub struct Task {
     pub lines: Vec<String>,
     pub actions: Vec<&'static str>,
     /// Ambient light colour for this task.
-    pub light: &'static str,
+    pub light: u32,
     /// Default importance, 0 to 9.
     pub importance: u32,
     /// Absolute deadline in seconds, if any.
     pub deadline: Option<u64>,
+    /// Length of the deadline window in seconds (for a draining bar).
+    pub window: u64,
     /// Device kinds this task can lead on; empty means any.
     pub fits: Vec<&'static str>,
-    /// Held at the Gate until a natural break.
+    /// Held at the Gate until a natural break. A Now-level task is never held.
     pub held: bool,
     /// Now-level alert (family, fraud, leave-now): always leads, never held.
     pub now_level: bool,
@@ -26,7 +28,7 @@ pub struct Task {
 }
 
 impl Task {
-    pub fn new(id: &'static str, title: &str, light: &'static str, importance: u32) -> Self {
+    pub fn new(id: &'static str, title: &str, light: u32, importance: u32) -> Self {
         Task {
             id,
             title: title.into(),
@@ -35,12 +37,24 @@ impl Task {
             light,
             importance,
             deadline: None,
+            window: 0,
             fits: vec![],
             held: false,
             now_level: false,
             last_touch: None,
             keywords: vec![],
         }
+    }
+
+    /// Shown now: not held, or Now-level (which breaks through the Gate).
+    pub fn live(&self) -> bool {
+        !self.held || self.now_level
+    }
+
+    /// Set a deadline `secs` from `now`, with that as its whole window.
+    pub fn due_in(&mut self, now: u64, secs: u64) {
+        self.deadline = Some(now + secs);
+        self.window = secs;
     }
 
     pub fn fits(&self, kind: &str) -> bool {
@@ -51,9 +65,9 @@ impl Task {
     /// which beats importance.
     pub fn score(&self, now: u64) -> u64 {
         let mut s = u64::from(self.importance) * 100;
-        if let Some(d) = self.deadline {
-            let left = d.saturating_sub(now);
-            s += 900u64.saturating_sub(left / 2); // within 30 minutes it starts to climb
+        // Within 30 minutes a deadline starts to climb; once it has passed the task steps aside.
+        if let Some(d) = self.deadline.filter(|&d| d > now) {
+            s += 900u64.saturating_sub((d - now) / 2);
         }
         if let Some(t) = self.last_touch {
             s += 5_000u64.saturating_sub(now.saturating_sub(t) * 10);
@@ -106,43 +120,42 @@ impl Moment {
 
 /// The first moment of the cab ride scene (docs/design/scenes.md, scene 1), 14 minutes out.
 pub fn cab_ride(now: u64) -> Moment {
-    let min = |m: u64| now + m * 60;
-    let mut shoe = Task::new("shoe", "Feather Run 3", "#ff9a5a", 6);
+    let mut shoe = Task::new("shoe", "Feather Run 3", 0xff9a5a, 6);
     shoe.lines = vec![
         "₹8,999 · 212 g, 40 g lighter than yours · 4.6★".into(),
         "10 min left to order for Friday".into(),
     ];
     shoe.actions = vec!["Buy"];
-    shoe.deadline = Some(min(10));
+    shoe.due_in(now, 10 * 60);
     shoe.fits = vec!["phone", "laptop", "tablet"];
     shoe.keywords = vec!["shoe", "feather"];
 
-    let mut ride = Task::new("ride", "Ride to the office", "#5aa9ff", 5);
+    let mut ride = Task::new("ride", "Ride to the office", 0x5aa9ff, 5);
     ride.lines = vec!["14 min · KA 01 AB 4321 · Ravi".into(), "Fare ₹312".into()];
     ride.actions = vec!["Share trip", "Call"];
-    ride.deadline = Some(min(14));
+    ride.due_in(now, 14 * 60);
     ride.keywords = vec!["ride", "cab", "driver"];
 
-    let mut reel = Task::new("reel", "10K pacing", "#ffcf5a", 3);
+    let mut reel = Task::new("reel", "10K pacing", 0xffcf5a, 3);
     reel.lines = vec!["Reel paused at 0:25".into()];
     reel.actions = vec!["Play"];
     reel.fits = vec!["phone", "tablet", "tv", "laptop"];
     reel.keywords = vec!["reel", "video", "pacing"];
 
-    let mut standup = Task::new("standup", "Standup at 10:00", "#9b7bff", 4);
+    let mut standup = Task::new("standup", "Standup at 10:00", 0x9b7bff, 4);
     standup.lines = vec!["Your three points are ready".into()];
     standup.actions = vec!["Read my update"];
-    standup.deadline = Some(min(23));
+    standup.due_in(now, 23 * 60);
     standup.fits = vec!["phone", "laptop"];
     standup.keywords = vec!["update", "standup"];
 
-    let mut arun = Task::new("arun", "Arun: move the review?", "#9b7bff", 2);
+    let mut arun = Task::new("arun", "Arun: move the review?", 0x9b7bff, 2);
     arun.lines = vec!["Suggested reply: Yes".into()];
     arun.actions = vec!["Yes", "Suggest a time"];
     arun.held = true;
     arun.keywords = vec!["arun", "review"];
 
-    let mut music = Task::new("music", "Morning run mix", "#5affc8", 1);
+    let mut music = Task::new("music", "Morning run mix", 0x5affc8, 1);
     music.lines = vec!["Playing in earbuds".into()];
     music.fits = vec!["watch", "phone"];
     music.keywords = vec!["music", "song"];

@@ -1,12 +1,9 @@
-//! The ensemble: every simulated device connected to the hub, the live Moment,
-//! and sending each device its own composed screen.
+//! The ensemble: every device linked to the hub, the live Moment, and sending each
+//! device its own composed screen over the Fabric link.
 
-use crate::compose::{Device as Slot, compose};
-use crate::http::sse_frame;
-use crate::json::esc;
+use crate::compose::{self, Device as Slot, compose};
 use crate::moment::Moment;
-use crate::screen::screen_json;
-use std::io::Write;
+use fabric_link::{Item, Msg, Screen, send};
 use std::net::TcpStream;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,24 +47,24 @@ impl Hub {
         }
     }
 
-    /// Add a device whose SSE stream is already open, then recompose every screen.
-    pub fn join(&self, kind: &str, stream: TcpStream) -> u64 {
+    /// Add a linked device (its stream already has a write timeout), welcome it and
+    /// recompose every screen.
+    pub fn join(&self, kind: &str, mut stream: TcpStream) -> u64 {
         let mut g = self.inner.lock().unwrap();
         g.next_id += 1;
         let id = g.next_id;
-        g.devices.push(Device {
-            id,
-            kind: kind.to_string(),
-            stream,
-        });
-        let hello = format!("{{\"id\":{id},\"kind\":{}}}", esc(kind));
-        let frame = sse_frame("hello", &hello);
-        let last = g.devices.len() - 1;
-        if g.devices[last].stream.write_all(frame.as_bytes()).is_err() {
-            g.devices.pop();
+        if send(&mut stream, &Msg::Welcome { id }).is_ok() {
+            let kind = kind.to_string();
+            g.devices.push(Device { id, kind, stream });
         }
         Self::refresh(&mut g);
         id
+    }
+
+    pub fn leave(&self, id: u64) {
+        let mut g = self.inner.lock().unwrap();
+        g.devices.retain(|d| d.id != id);
+        Self::refresh(&mut g);
     }
 
     /// An input from one device changes the Moment; every screen is recomposed.
@@ -82,22 +79,9 @@ impl Hub {
         known
     }
 
-    /// Keep-alive comment and periodic recompose (deadlines move on their own).
+    /// Periodic recompose: deadlines move on their own.
     pub fn tick(&self) {
-        let mut g = self.inner.lock().unwrap();
-        g.devices
-            .retain_mut(|d| d.stream.write_all(b": ping\n\n").is_ok());
-        Self::refresh(&mut g);
-    }
-
-    pub fn ensemble_json(&self) -> String {
-        let g = self.inner.lock().unwrap();
-        let items: Vec<String> = g
-            .devices
-            .iter()
-            .map(|d| format!("{{\"id\":{},\"kind\":{}}}", d.id, esc(&d.kind)))
-            .collect();
-        format!("[{}]", items.join(","))
+        Self::refresh(&mut self.inner.lock().unwrap());
     }
 
     /// Compose for the current ensemble and send each device its screen.
@@ -120,12 +104,45 @@ impl Hub {
                 let Some(s) = screens.iter().find(|s| s.device == d.id) else {
                     return true;
                 };
-                let frame = sse_frame("screen", &screen_json(s, moment, t));
-                d.stream.write_all(frame.as_bytes()).is_ok()
+                send(&mut d.stream, &Msg::Screen(to_link(s, moment, t))).is_ok()
             });
             if g.devices.len() == before {
                 return;
             }
         }
+    }
+}
+
+/// A composed screen as the link message a device draws from.
+pub fn to_link(s: &compose::Screen, m: &Moment, now: u64) -> Screen {
+    let item = |id: &str, depth: u8, leads_on: Option<&String>| {
+        let t = m
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .expect("composed task exists");
+        Item {
+            id: t.id.into(),
+            title: t.title.clone(),
+            lines: t.lines.clone(),
+            actions: t.actions.iter().map(|a| a.to_string()).collect(),
+            light: t.light,
+            deadline_in: t
+                .deadline
+                .map(|d| d.saturating_sub(now).min(u32::MAX as u64 - 1) as u32),
+            window: t.window.min(u32::MAX as u64) as u32,
+            depth,
+            leads_on: leads_on.cloned().unwrap_or_default(),
+        }
+    };
+    Screen {
+        leader: item(s.leader, 0, None),
+        rest: s
+            .rest
+            .iter()
+            .map(|p| item(p.task, p.depth.min(255) as u8, p.leads_on.as_ref()))
+            .collect(),
+        held: s.held.min(u16::MAX as usize) as u16,
+        cause: m.cause.clone(),
     }
 }

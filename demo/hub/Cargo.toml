@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Demo hub (D1): serves simulated devices over HTTP and Server-Sent Events. std only."
+description = "Demo hub: composes screens for linked devices over the Fabric link. std only."
 
 [dependencies]
+fabric-link = { path = "../link" }

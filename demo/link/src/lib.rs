@@ -1,0 +1,245 @@
+//! Fabric demo link: the messages a hub and a device exchange.
+//!
+//! Wire format, per frame: a 4-byte big-endian length `n`, then `n` bytes made of a
+//! 1-byte message type and its body. Strings are a 2-byte big-endian length plus UTF-8.
+//! Frames larger than [`MAX_FRAME`] are refused.
+//!
+//! This link is plaintext and unauthenticated. It is for a development network only,
+//! until the Fabric handshake (FH, phase P1) wraps it. Nothing that moves money or
+//! sends on the person's behalf may use it before then.
+
+use std::io::{self, Read, Write};
+
+pub const MAX_FRAME: usize = 256 * 1024;
+pub const DEFAULT_PORT: u16 = 7879;
+
+/// One item on a screen, already ranked by the composer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub actions: Vec<String>,
+    /// Ambient light as 0xRRGGBB.
+    pub light: u32,
+    /// Seconds left to the deadline, if any.
+    pub deadline_in: Option<u32>,
+    /// Full length of the deadline window in seconds, for drawing a draining bar.
+    pub window: u32,
+    /// 0 for the leader; 1 and up for items further back.
+    pub depth: u8,
+    /// The device kind where this item leads, if elsewhere ("" if none).
+    pub leads_on: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Screen {
+    pub leader: Item,
+    pub rest: Vec<Item>,
+    pub held: u16,
+    pub cause: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    /// Device to hub, first message: what kind of device this is and its screen size.
+    Hello {
+        kind: String,
+        width: u16,
+        height: u16,
+    },
+    /// Hub to device: the id the hub gave this device.
+    Welcome { id: u64 },
+    /// Hub to device: the whole screen for this moment.
+    Screen(Screen),
+    /// Device to hub: a touch on an item (`touch:<id>`) or words the person said or typed.
+    Input { text: String },
+}
+
+const HELLO: u8 = 1;
+const WELCOME: u8 = 2;
+const SCREEN: u8 = 3;
+const INPUT: u8 = 4;
+
+#[derive(Default)]
+struct Enc(Vec<u8>);
+
+impl Enc {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_be_bytes());
+    }
+    fn str(&mut self, s: &str) {
+        let b = &s.as_bytes()[..s.len().min(u16::MAX as usize)];
+        let b = &b[..floor_char(s, b.len())];
+        self.u16(b.len() as u16);
+        self.0.extend_from_slice(b);
+    }
+    fn strs(&mut self, v: &[String]) {
+        self.u8(v.len().min(255) as u8);
+        v.iter().take(255).for_each(|s| self.str(s));
+    }
+    fn item(&mut self, i: &Item) {
+        self.str(&i.id);
+        self.str(&i.title);
+        self.strs(&i.lines);
+        self.strs(&i.actions);
+        self.u32(i.light);
+        self.u32(i.deadline_in.map_or(u32::MAX, |d| d.min(u32::MAX - 1)));
+        self.u32(i.window);
+        self.u8(i.depth);
+        self.str(&i.leads_on);
+    }
+}
+
+/// Largest char boundary in `s` at or below `n`.
+fn floor_char(s: &str, mut n: usize) -> usize {
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    n
+}
+
+struct Dec<'a>(&'a [u8]);
+
+impl Dec<'_> {
+    fn take(&mut self, n: usize) -> io::Result<&[u8]> {
+        if self.0.len() < n {
+            return Err(bad("truncated message"));
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> io::Result<u16> {
+        Ok(u16::from_be_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn str(&mut self) -> io::Result<String> {
+        let n = self.u16()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| bad("bad utf-8"))
+    }
+    fn strs(&mut self) -> io::Result<Vec<String>> {
+        (0..self.u8()?).map(|_| self.str()).collect()
+    }
+    fn item(&mut self) -> io::Result<Item> {
+        Ok(Item {
+            id: self.str()?,
+            title: self.str()?,
+            lines: self.strs()?,
+            actions: self.strs()?,
+            light: self.u32()?,
+            deadline_in: Some(self.u32()?).filter(|&d| d != u32::MAX),
+            window: self.u32()?,
+            depth: self.u8()?,
+            leads_on: self.str()?,
+        })
+    }
+}
+
+fn bad(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+impl Msg {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Enc::default();
+        match self {
+            Msg::Hello {
+                kind,
+                width,
+                height,
+            } => {
+                e.u8(HELLO);
+                e.str(kind);
+                e.u16(*width);
+                e.u16(*height);
+            }
+            Msg::Welcome { id } => {
+                e.u8(WELCOME);
+                e.u32((*id >> 32) as u32);
+                e.u32(*id as u32);
+            }
+            Msg::Screen(s) => {
+                e.u8(SCREEN);
+                e.item(&s.leader);
+                e.u8(s.rest.len().min(255) as u8);
+                s.rest.iter().take(255).for_each(|i| e.item(i));
+                e.u16(s.held);
+                e.str(&s.cause);
+            }
+            Msg::Input { text } => {
+                e.u8(INPUT);
+                e.str(text);
+            }
+        }
+        e.0
+    }
+
+    pub fn decode(body: &[u8]) -> io::Result<Msg> {
+        let mut d = Dec(body);
+        let m = match d.u8()? {
+            HELLO => Msg::Hello {
+                kind: d.str()?,
+                width: d.u16()?,
+                height: d.u16()?,
+            },
+            WELCOME => Msg::Welcome {
+                id: (u64::from(d.u32()?) << 32) | u64::from(d.u32()?),
+            },
+            SCREEN => {
+                let leader = d.item()?;
+                let rest = (0..d.u8()?).map(|_| d.item()).collect::<io::Result<_>>()?;
+                Msg::Screen(Screen {
+                    leader,
+                    rest,
+                    held: d.u16()?,
+                    cause: d.str()?,
+                })
+            }
+            INPUT => Msg::Input { text: d.str()? },
+            t => return Err(bad(&format!("unknown message type {t}"))),
+        };
+        if !d.0.is_empty() {
+            return Err(bad("trailing bytes"));
+        }
+        Ok(m)
+    }
+}
+
+/// Write one framed message.
+pub fn send(w: &mut impl Write, m: &Msg) -> io::Result<()> {
+    let body = m.encode();
+    if body.len() > MAX_FRAME {
+        return Err(bad("frame too large"));
+    }
+    let mut buf = (body.len() as u32).to_be_bytes().to_vec();
+    buf.extend_from_slice(&body);
+    w.write_all(&buf)
+}
+
+/// Read one framed message.
+pub fn recv(r: &mut impl Read) -> io::Result<Msg> {
+    let mut len = [0; 4];
+    r.read_exact(&mut len)?;
+    let n = u32::from_be_bytes(len) as usize;
+    if n == 0 || n > MAX_FRAME {
+        return Err(bad("bad frame length"));
+    }
+    let mut body = vec![0; n];
+    r.read_exact(&mut body)?;
+    Msg::decode(&body)
+}
+
+#[cfg(test)]
+mod tests;

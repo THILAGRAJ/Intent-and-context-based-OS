@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fabric device simulator</title>
+<style>html,body{margin:0;height:100%;background:#000;display:grid;place-items:center}canvas{max-width:100vw;max-height:100vh}</style>
+</head>
+<body>
+<canvas id="s" width="1" height="1" tabindex="0"></canvas>
+<script>
+// Glue only: shows the frames the Rust device drew, and forwards touches and keys to it.
+const c = document.getElementById("s"), g = c.getContext("2d");
+let seq = 0;
+async function frames() {
+  for (;;) {
+    try {
+      const r = await fetch("/frame?after=" + seq);
+      if (r.status !== 200) continue;
+      seq = +r.headers.get("X-Seq");
+      const w = +r.headers.get("X-W"), h = +r.headers.get("X-H");
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      g.putImageData(new ImageData(new Uint8ClampedArray(await r.arrayBuffer()), w, h), 0, 0);
+    } catch (e) { await new Promise(ok => setTimeout(ok, 1000)); }
+  }
+}
+c.addEventListener("pointerdown", e => {
+  const b = c.getBoundingClientRect();
+  const x = Math.round((e.clientX - b.left) * c.width / b.width), y = Math.round((e.clientY - b.top) * c.height / b.height);
+  fetch(`/touch?x=${x}&y=${y}`, { method: "POST" });
+  c.focus();
+});
+c.addEventListener("keydown", e => {
+  if (e.key.length === 1 || e.key === "Enter" || e.key === "Backspace") {
+    e.preventDefault();
+    fetch("/key?k=" + encodeURIComponent(e.key), { method: "POST" });
+  }
+});
+frames();
+</script>
+</body>
+</html>

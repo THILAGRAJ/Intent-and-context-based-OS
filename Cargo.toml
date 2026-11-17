@@ -1,8 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["demo/hub"]
+members = ["demo/hub", "demo/link", "demo/render", "demo/device"]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
+
+# The renderer does per-pixel work; keep debug builds and tests fast enough to use.
+[profile.dev]
+opt-level = 2

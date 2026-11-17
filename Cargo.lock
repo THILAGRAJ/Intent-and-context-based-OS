@@ -5,3 +5,25 @@ version = 4
 [[package]]
 name = "fabric-demo-hub"
 version = "0.1.0"
+dependencies = [
+ "fabric-link",
+]
+
+[[package]]
+name = "fabric-device"
+version = "0.1.0"
+dependencies = [
+ "fabric-link",
+ "fabric-render",
+]
+
+[[package]]
+name = "fabric-link"
+version = "0.1.0"
+
+[[package]]
+name = "fabric-render"
+version = "0.1.0"
+dependencies = [
+ "fabric-link",
+]
