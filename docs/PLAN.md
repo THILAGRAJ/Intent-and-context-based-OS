@@ -1,0 +1,102 @@
+# Fabric build plan: implementation, testing, deployment
+
+_As of 2026-11-17. Source design: [design/fabric-design.md](design/fabric-design.md)._
+
+We build the first roadmap stage from the design doc, the **Software preview**, in nine phases (P0 to P8) over about 26 weeks. Each phase ships as its own pull request (or a few) with tests. At the end, a developer or home-lab user can install Fabric Core on a mini PC, pair a phone or laptop browser, see an adaptive Canvas, and ask the Companion to do things through checked capabilities.
+
+- **Starting point:** the repository held only a README and the Apache-2.0 licence, so everything is new code.
+- **Stack, as the design doc says:** Rust (tokio) for Fabric Core, Protocol Buffers over QUIC, Noise XX pairing, CRDT sync with BLAKE3 blobs and SQLite, WebAssembly components for apps, Weft for screens.
+- **One recommended change:** the first Presenter is a web presenter in TypeScript (the doc's "any browser, universal fallback"), so every device works from P4. The native Rust + wgpu Presenter follows after the preview.
+- **Out of this plan:** paid features, own hardware, thin OS images, firmware and legacy app streaming (listed below so nothing is lost).
+
+## Scope: now vs later
+
+| Design doc component | In the preview (P0 to P8) | Later stage |
+| --- | --- | --- |
+| Trust and identity, Transport | Device keys, QR pairing (Noise XX), QUIC links, mDNS discovery, `Hello` handshake | BLE and UWB discovery, Flick, tunnel home |
+| Vault and Sync engine | CRDT documents, BLAKE3 blobs, SQLite index, data classes | Partial replication across many nodes, encrypted cloud backup |
+| Weft, Surface engine | Cards, parts, layouts, Lenses, Spaces; compiler, checker, Surface trees and patches | Language server, Companion-written Lenses |
+| Presenter and Shell | Web presenter: Canvas (Core, Orbit, Horizon), Ask, Moments, depth style | Native Rust + wgpu presenter, Android and iOS shells, watch and glasses |
+| Capability registry, Runtime host | Manifests checked against JSON Schema, Wasm components in wasmtime | Developer store, signed publishing |
+| Companion | Text Asks; Understand, Plan, Check, Run, Show, Remember; OpenAI-compatible AI endpoint on the hub | Local speech, camera input, on-phone small model |
+| Placement scheduler, Context engine | Cost function, data-class filters, Spaces from simulated signals | Edge and cloud placement, real phone sensors |
+| Timeline | Every action logged, undo handles | Phone mirror |
+| Update service | Signed releases, container and binary installs | A/B OS image with automatic rollback |
+| Federation, legacy apps, thin OS, firmware, hardware | Not in the preview | Paid software, Own hardware, Thin devices stages |
+
+## Implementation plan
+
+Each phase ends with something runnable, and each later phase builds only on merged earlier ones. Paths follow the monorepo layout in section 10.18 of the design doc.
+
+| Phase | Weeks | What gets built | Done when |
+| --- | --- | --- | --- |
+| **P0 Foundations** | 0–1 | Monorepo skeleton (`spec/`, `core/`, `weft/`, `presenter/`, `tools/`, `docs/adr/`), Rust workspace, GitHub Actions CI (fmt, clippy, tests, audit), first ADRs | CI green; `cargo run -p fabric-hub` prints its version |
+| **P1 Trust and Transport** | 1–4 | Device identity keys and certificates, QR pairing with Noise XX, QUIC with mutual TLS and separate streams, mDNS discovery, `Hello` handshake, hub tables `people` and `nodes` | Two fake devices pair with a hub, exchange `Hello`, and survive a network drop |
+| **P2 Vault and Sync** | 4–7 | Automerge CRDT documents, BLAKE3 content-addressed blobs, SQLite `vault_index`, data classes (Health, Finance, Personal, Work), slice grants | Two nodes edit offline and merge with no conflicts; a duplicate file is stored once |
+| **P3 Weft and Surface engine** | 7–11 | Weft parser, type checker and formatter for cards, Lenses and Spaces; capability manifest JSON Schema; Surface engine building a `SurfaceTree` per device class and emitting `Patch` messages | The bank card example (10.2) renders a correct tree for watch, phone and wide; a Lens cannot hide a fixed part |
+| **P4 Web presenter and Shell** | 11–15 | Browser presenter drawing Surface trees and applying patches; Canvas (Core, Orbit, Horizon); Ask bar; Moments (Now, Soon, Later); depth style and countdown bars; offline last-tree cache | A paired browser shows a live Canvas that updates in place, and marks stale data when the hub is gone |
+| **P5 Capabilities, Runtime host, Timeline** | 15–18 | Capability registry, wasmtime component host, two sample apps (notes, mock ride service), consent tokens, Timeline with undo handles, tables `capabilities` and `timeline` | A sample app's action runs sandboxed and the Timeline shows it with a working undo |
+| **P6 Companion and AI endpoint** | 18–22 | OpenAI-compatible endpoint on the hub over Ollama / llama.cpp; pipeline Understand → Plan (typed capability graph) → Check (deterministic policy code) → Run → Show → Remember; confirmation screens | "Book a ride to the office" produces a plan, Check asks for confirmation before cost; the model alone can never spend or send |
+| **P7 Scheduler, Context, Spaces** | 22–24 | Placement scheduler with data-class filters and the cost formula from 10.11, priority classes, `jobs` table; context engine with simulated signals; Space rules (Home, Work, Drive, Focus) with one-tap undo banners | A Health-tagged job is never placed off the hub; connecting "Car-BT" switches to Drive within 2 s |
+| **P8 Preview release** | 24–26 | Installer and container image, signed releases, update check, developer docs and app template, onboarding by conversation (first version) | A new user installs on a mini PC in under 15 minutes from the docs and pairs a phone browser |
+
+**Gates you can try yourself:** devices pair (week 4) · live Canvas in a browser (week 15) · installable preview, protocol v1 (week 26).
+
+Durations assume one developer working with Claude. With more people, P3 to P5 can run in parallel and the preview lands around week 18.
+
+After P8, the next plan covers the Paid software stage: remote access tunnel, encrypted backup, legacy app streaming, admin UI and the Android shell.
+
+## Testing plan
+
+Every pull request must pass the CI gates below before merge, and every phase adds tests for its own "done when" line. The safety rules (fixed parts, confirmations, data classes) get their own tests because a bug there breaks the product's promise.
+
+| Layer | What it checks | Tools | Runs |
+| --- | --- | --- | --- |
+| Unit tests | Each crate's logic | `cargo test` | Every PR |
+| Property tests | CRDT merges converge in any order; a `Patch` applied to an old tree equals the new tree | `proptest` | Every PR |
+| Snapshot tests | Surface trees for each card on each device class, with and without Lenses | `insta` | Every PR |
+| Fuzzing | Weft parser, protobuf decoding, pairing messages never crash | `cargo-fuzz` | Nightly, 30 min |
+| Protocol compatibility | `.proto` changes never break older nodes | `buf breaking` | PRs touching `spec/` |
+| Multi-node simulation | Hub plus fake phone, laptop and car nodes on a simulated network with drops and delays | `tools/fakes` harness | Every PR |
+| Policy tests | Money, messages, deletions and new-party sharing always need confirmation; Health never leaves the hub; fixed parts cannot be hidden | Table-driven Rust tests | Every PR |
+| Companion evals | 100+ written Asks scored for correct plans; zero unchecked actions allowed | `tools/evals` with a local model | Nightly and before release |
+| Browser end-to-end | Pairing, Canvas updates, Ask, confirmation screens, offline stale view | Playwright plus screenshot comparison | PRs touching `presenter/` |
+| Performance | Version 1 targets from section 9.9 | `criterion` benches, load tests | Nightly, with trend |
+| Security | Vulnerable crates, licence rules, secret scanning, threat-model review per phase | `cargo-audit`, `cargo-deny`, GitHub secret scanning | Every PR; review at phase end |
+
+Performance targets checked from P6 onward (section 9.9):
+
+- Ask to first response at home: under 1 second for simple requests.
+- Space switch on arrival: under 2 seconds.
+- Surface patch from hub to browser on the home network: under 300 ms.
+- 10 to 15 connected devices per hub without slowing interactive jobs.
+
+## Deployment plan
+
+The preview ships as software people install on hardware they already own ("software first"). Nothing runs in a hosted cloud for the preview, so there is no server to operate yet.
+
+| Environment | What runs there | Who uses it |
+| --- | --- | --- |
+| Local dev | `docker compose up`: one hub, fake devices, a browser presenter | Developers |
+| CI | Every test layer above, on GitHub Actions (Linux x86_64 and ARM64) | Every pull request |
+| Test kit | Mini PC hub, an Android phone browser, a laptop browser (section 10.19, preview subset) | End-of-phase demos |
+| Nightly channel | Builds from `main` every night | Early testers |
+| Preview channel | Tagged releases after each phase from P5 on | Developers and home-lab users |
+
+Release flow:
+
+1. Merge to `main` only through a pull request with green CI.
+2. Tag `vX.Y.Z`; a release workflow cross-compiles the hub for x86_64 and ARM64 Linux and builds the web presenter.
+3. Artifacts are signed (Sigstore), then published as a GitHub Release and a container image on GitHub Container Registry.
+4. Installed hubs check the release feed, verify the signature, and keep the previous version so one command rolls back.
+5. Release notes list protocol and Weft versions; a hub refuses a node whose protocol version it cannot speak, and says so.
+
+Install paths for the preview: container image (`docker run`), a static binary with a systemd unit, and a one-line install script. The read-only OS image with A/B updates (section 10.1) comes in the Own hardware stage. No telemetry unless the person switches it on.
+
+## Decisions needed
+
+- [ ] Approve the plan and start P0. _Recommended: yes._
+- [ ] First Presenter: web (TypeScript) or native Rust + wgpu? _Recommended: web first; native after the preview._
+- [ ] Local AI runtime for the Companion. _Recommended: Ollama for the preview, behind one Rust interface so llama.cpp or vLLM can swap in._
+- [ ] Test hub hardware: which mini PC or desktop, and does it have a GPU? This sets model size for P6.
+- [ ] Code at the repository root or under `fabric/`. _Recommended: repository root, with the folder names from section 10.18._
