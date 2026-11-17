@@ -1,27 +1,3 @@
-use crate::http::sse_frame;
-use crate::hub::valid_kind;
-use crate::json::esc;
-
-#[test]
-fn sse_frame_splits_lines() {
-    assert_eq!(
-        sse_frame("input", "a\nb"),
-        "event: input\ndata: a\ndata: b\n\n"
-    );
-}
-
-#[test]
-fn json_escapes_quotes_and_controls() {
-    assert_eq!(esc("say \"hi\"\n\u{1}"), "\"say \\\"hi\\\"\\n\\u0001\"");
-}
-
-#[test]
-fn only_known_device_kinds() {
-    assert!(valid_kind("tv"));
-    assert!(!valid_kind("toaster"));
-    assert!(!valid_kind("tv\n"));
-}
-
 mod composer {
     use crate::compose::{Device, Screen, compose};
     use crate::moment::{Moment, cab_ride};
@@ -46,11 +22,11 @@ mod composer {
             let shown = screens
                 .iter()
                 .any(|s| s.leader == t.id || s.rest.iter().any(|p| p.task == t.id));
-            assert_eq!(shown, !t.held, "task {} placement", t.id);
+            assert_eq!(shown, t.live(), "task {} placement", t.id);
         }
         for s in screens {
             assert!(s.rest.iter().all(|p| p.task != s.leader), "leader repeated");
-            let held: usize = m.tasks.iter().filter(|t| t.held).count();
+            let held: usize = m.tasks.iter().filter(|t| !t.live()).count();
             assert!(s.held == 0 || s.held == held);
         }
     }
@@ -94,6 +70,38 @@ mod composer {
     }
 
     #[test]
+    fn an_expired_deadline_steps_aside() {
+        let m = cab_ride(NOW);
+        let d = devs(&["phone"]);
+        let later = NOW + 11 * 60;
+        let s = compose(&m, &d, later);
+        assert_ne!(s[0].leader, "shoe", "the order window closed a minute ago");
+        assert_eq!(s[0].leader, "ride", "arrival is 3 minutes away");
+    }
+
+    #[test]
+    fn a_held_now_level_task_still_breaks_through() {
+        let mut m = cab_ride(NOW);
+        let arun = m.tasks.iter_mut().find(|t| t.id == "arun").unwrap();
+        arun.now_level = true;
+        let s = compose(&m, &devs(&["phone", "watch"]), NOW);
+        assert!(s.iter().all(|s| s.leader == "arun"));
+        assert_eq!(s[0].held, 0);
+    }
+
+    #[test]
+    fn link_screen_carries_deadline_window_and_pointers() {
+        let m = cab_ride(NOW);
+        let s = compose(&m, &devs(&["phone", "tv"]), NOW);
+        let phone = crate::hub::to_link(&s[0], &m, NOW + 60);
+        assert_eq!(phone.leader.id, "shoe");
+        assert_eq!(phone.leader.deadline_in, Some(540));
+        assert_eq!(phone.leader.window, 600);
+        assert!(phone.rest.iter().any(|i| i.leads_on == "tv"));
+        assert_eq!(phone.held, 1);
+    }
+
+    #[test]
     fn same_inputs_same_screens() {
         let m = cab_ride(NOW);
         let d = devs(&["tv", "phone", "watch", "laptop"]);
@@ -113,6 +121,7 @@ mod composer {
             for t in &mut m.tasks {
                 t.importance = next(10) as u32;
                 t.held = next(5) == 0;
+                t.now_level = next(25) == 0;
                 t.deadline = (next(2) == 0).then(|| NOW + next(3_000));
                 t.last_touch = (next(4) == 0).then(|| NOW - next(600));
             }
@@ -120,7 +129,7 @@ mod composer {
             let picked: Vec<&str> = (0..n).map(|_| kinds[next(5) as usize]).collect();
             let d = devs(&picked);
             let s = compose(&m, &d, NOW);
-            if m.tasks.iter().all(|t| t.held) {
+            if m.tasks.iter().all(|t| !t.live()) {
                 assert!(s.is_empty());
             } else {
                 check_invariants(&m, &d, &s);

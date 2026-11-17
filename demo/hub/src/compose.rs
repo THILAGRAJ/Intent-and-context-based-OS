@@ -52,7 +52,7 @@ fn capacity(kind: &str) -> usize {
 }
 
 pub fn compose(moment: &Moment, devices: &[Device], now: u64) -> Vec<Screen> {
-    let mut live: Vec<&Task> = moment.tasks.iter().filter(|t| !t.held).collect();
+    let mut live: Vec<&Task> = moment.tasks.iter().filter(|t| t.live()).collect();
     live.sort_by(|a, b| b.score(now).cmp(&a.score(now)).then(a.id.cmp(b.id)));
     let held = moment.tasks.len() - live.len();
     let Some(&top) = live.first() else {

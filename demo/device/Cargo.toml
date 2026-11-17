@@ -1,0 +1,11 @@
+[package]
+name = "fabric-device"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Demo Fabric device: joins the hub, draws each screen with the Rust renderer. std only."
+
+[dependencies]
+fabric-link = { path = "../link" }
+fabric-render = { path = "../render" }

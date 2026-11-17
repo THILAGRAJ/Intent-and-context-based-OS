@@ -28,7 +28,7 @@ Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA,
 | --- | --- |
 | D1 Hub and simulated devices (done) | A hub you start with one command; simulator windows join as devices and get live updates |
 | D2 Moment model and composer (done) | The hub picks one leading task per device and pushes whole screens |
-| D3 Device link and Rust renderer | A `fabric-device` program connects to the hub over Fabric's own link and draws each screen with a Rust software renderer; the simulator only shows its frames. Review follow-ups (Origin check, expired deadlines step aside) |
+| D3 Device link and Rust renderer (done) | A `fabric-device` program connects to the hub over Fabric's own link and draws each screen with a Rust software renderer; the simulator only shows its frames. Review follow-ups (Origin check, expired deadlines step aside) |
 | D4 Native display and touch | The renderer draws through DRM/KMS and reads touch through evdev on any Linux machine with a display, so it is ready for the phone |
 | D5 Device images | Build recipes for the phone, laptop and TV images (one shared Linux base) that boot straight into Fabric and join the hub; watch firmware follows after D9 |
 | D6 Screens and motion | Screens look like the videos: depth, task light, countdown bars and rings, blur-and-refocus transitions, watch and TV layouts, the Gate releasing at a natural break |

@@ -1,0 +1,185 @@
+//! A pixel buffer and the few drawing operations Fabric screens need.
+//! Pixels are 0x00RRGGBB; alpha is passed per operation (0 to 255).
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Canvas {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u32>,
+}
+
+pub fn rgb(c: u32) -> (u32, u32, u32) {
+    ((c >> 16) & 255, (c >> 8) & 255, c & 255)
+}
+
+/// Mix two colours; `a` is how much of `top` (0 to 255).
+pub fn mix(bottom: u32, top: u32, a: u32) -> u32 {
+    let (r0, g0, b0) = rgb(bottom);
+    let (r1, g1, b1) = rgb(top);
+    let m = |x: u32, y: u32| (x * (255 - a) + y * a + 127) / 255;
+    (m(r0, r1) << 16) | (m(g0, g1) << 8) | m(b0, b1)
+}
+
+impl Canvas {
+    pub fn new(w: i32, h: i32) -> Self {
+        Canvas {
+            w,
+            h,
+            px: vec![0; (w.max(0) * h.max(0)) as usize],
+        }
+    }
+
+    pub fn get(&self, x: i32, y: i32) -> u32 {
+        self.px[(y * self.w + x) as usize]
+    }
+
+    pub fn blend(&mut self, x: i32, y: i32, c: u32, a: u32) {
+        if a == 0 || x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let i = (y * self.w + x) as usize;
+        self.px[i] = if a >= 255 { c } else { mix(self.px[i], c, a) };
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32, a: u32) {
+        for yy in y.max(0)..(y + h).min(self.h) {
+            for xx in x.max(0)..(x + w).min(self.w) {
+                self.blend(xx, yy, c, a);
+            }
+        }
+    }
+
+    /// Rounded rectangle with a one-pixel soft edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, a: u32) {
+        let r = r.min(w / 2).min(h / 2).max(0) as f32;
+        for yy in y.max(0)..(y + h).min(self.h) {
+            for xx in x.max(0)..(x + w).min(self.w) {
+                let px = xx as f32 + 0.5;
+                let py = yy as f32 + 0.5;
+                let cx = px.clamp(x as f32 + r, (x + w) as f32 - r);
+                let cy = py.clamp(y as f32 + r, (y + h) as f32 - r);
+                let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r;
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                self.blend(xx, yy, c, (a as f32 * cover) as u32);
+            }
+        }
+    }
+
+    /// A ring segment centred at (cx, cy), from angle `a0` sweeping `sweep` radians
+    /// clockwise, with 0 at twelve o'clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thick: f32,
+        a0: f32,
+        sweep: f32,
+        c: u32,
+        a: u32,
+    ) {
+        use std::f32::consts::TAU;
+        let (x0, x1) = ((cx - radius - 1.0) as i32, (cx + radius + 2.0) as i32);
+        let (y0, y1) = ((cy - radius - 1.0) as i32, (cy + radius + 2.0) as i32);
+        for yy in y0.max(0)..y1.min(self.h) {
+            for xx in x0.max(0)..x1.min(self.w) {
+                let dx = xx as f32 + 0.5 - cx;
+                let dy = yy as f32 + 0.5 - cy;
+                let d = (dx * dx + dy * dy).sqrt();
+                let edge = (thick / 2.0 - (d - radius + thick / 2.0).abs() + 0.5).clamp(0.0, 1.0);
+                let ang = (dx.atan2(-dy) - a0).rem_euclid(TAU);
+                if edge > 0.0 && ang <= sweep {
+                    self.blend(xx, yy, c, (a as f32 * edge) as u32);
+                }
+            }
+        }
+    }
+
+    /// Dark base with a soft glow of the task's light from the upper left.
+    pub fn backdrop(&mut self, light: u32) {
+        let base = 0x07080c;
+        let (gx, gy) = (self.w as f32 * 0.3, self.h as f32 * 0.2);
+        let reach = (self.w.max(self.h) as f32) * 0.75;
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let d = ((x as f32 - gx).powi(2) + (y as f32 - gy).powi(2)).sqrt() / reach;
+                let a = ((1.0 - d).max(0.0).powi(2) * 90.0) as u32;
+                self.px[(y * self.w + x) as usize] = mix(base, light, a);
+            }
+        }
+    }
+
+    /// Keep only a circle (for round watch screens); outside becomes black.
+    pub fn circle_mask(&mut self) {
+        let (cx, cy, r) = (
+            self.w as f32 / 2.0,
+            self.h as f32 / 2.0,
+            self.w.min(self.h) as f32 / 2.0,
+        );
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let keep = (r - d + 0.5).clamp(0.0, 1.0);
+                let i = (y * self.w + x) as usize;
+                self.px[i] = mix(0, self.px[i], (keep * 255.0) as u32);
+            }
+        }
+    }
+
+    /// Box blur, run three times for a near-Gaussian look. Cost does not grow with radius.
+    pub fn blur(&mut self, radius: i32) {
+        if radius <= 0 {
+            return;
+        }
+        for _ in 0..3 {
+            self.blur_pass(radius, true);
+            self.blur_pass(radius, false);
+        }
+    }
+
+    fn blur_pass(&mut self, r: i32, horizontal: bool) {
+        let (outer, inner) = if horizontal {
+            (self.h, self.w)
+        } else {
+            (self.w, self.h)
+        };
+        let at = |o: i32, i: i32| {
+            if horizontal {
+                (o * self.w + i) as usize
+            } else {
+                (i * self.w + o) as usize
+            }
+        };
+        let mut line = vec![(0u32, 0u32, 0u32); inner as usize];
+        for o in 0..outer {
+            for (i, slot) in line.iter_mut().enumerate() {
+                *slot = rgb(self.px[at(o, i as i32)]);
+            }
+            let n = (2 * r + 1) as u32;
+            let get = |i: i32| line[i.clamp(0, inner - 1) as usize];
+            let mut sum = (0, 0, 0);
+            for i in -r..=r {
+                let p = get(i);
+                sum = (sum.0 + p.0, sum.1 + p.1, sum.2 + p.2);
+            }
+            for i in 0..inner {
+                self.px[at(o, i)] = ((sum.0 / n) << 16) | ((sum.1 / n) << 8) | (sum.2 / n);
+                let (add, sub) = (get(i + r + 1), get(i - r));
+                sum = (
+                    sum.0 + add.0 - sub.0,
+                    sum.1 + add.1 - sub.1,
+                    sum.2 + add.2 - sub.2,
+                );
+            }
+        }
+    }
+
+    /// Cross-fade towards `other` (same size); `t` is 0 to 255.
+    pub fn fade_to(&mut self, other: &Canvas, t: u32) {
+        for (p, q) in self.px.iter_mut().zip(&other.px) {
+            *p = mix(*p, *q, t);
+        }
+    }
+}

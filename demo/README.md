@@ -1,22 +1,29 @@
 # Fabric demo
 
-The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0, mini-stages D1 to D7). Devices are simulated in browser windows until real hardware is chosen.
+The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0). Every device runs Fabric itself; until the device images exist (D4, D5), a device runs on a development machine and shows its screen in a browser simulator. The simulator page only displays frames the Rust device drew and forwards touches and keys; it has no logic of its own.
+
+## Crates
+
+- `link`: the Fabric link, framed messages between the hub and devices.
+- `hub`: the hub. It holds the Moment, composes a screen for every linked device, and applies inputs.
+- `render`: the Rust software renderer. It is shared by every device and draws phone, tablet, laptop, TV and round watch screens, with the embedded DejaVu Sans font.
+- `device`: the device program. It links to the hub, draws, animates leader changes (blur and refocus) and touch ripples, and sends input back.
 
 ## Run it
 
 ```sh
 cargo run -p fabric-demo-hub
+FABRIC_KIND=phone FABRIC_SIM=127.0.0.1:7880 cargo run -p fabric-device
+FABRIC_KIND=watch FABRIC_SIM=127.0.0.1:7881 cargo run -p fabric-device
+FABRIC_KIND=tv    FABRIC_SIM=127.0.0.1:7882 cargo run -p fabric-device
 ```
 
-Then open each device in its own browser window:
+Open http://127.0.0.1:7880/ (and :7881, :7882). Tap an item to make it the focus, or type "read my update" and press Enter.
 
-- http://127.0.0.1:7878/?device=phone
-- http://127.0.0.1:7878/?device=tv
-- also `watch`, `tablet`, `laptop`
-
-Type in one window and every device in the ensemble receives it, with the source shown as the cause. Set `FABRIC_DEMO_ADDR` to listen elsewhere.
+**Network safety:** the link is plaintext and unauthenticated until the Fabric handshake lands (P1). Keep the hub on 127.0.0.1 or a trusted development network. Setting `FABRIC_LINK_ADDR=0.0.0.0:7879` lets anyone on that network join. No action that moves money or sends messages will use the link before the handshake.
 
 ## Done so far
 
-- **D1, hub and simulated devices:** std-only Rust hub, Server-Sent Events to each device, inputs posted back, ensemble tracking, focus-pull blur and touch ripple.
-- **D2, Moment model and composer:** the cab-ride moment (shoe order, ride, reel, standup, a held message, music), a deterministic composer that gives every device exactly one leader and places every live task, held items counted not shown, and inputs (`touch:<task>` or words like "read my update") that change the leader with their cause. Invariant tests run over 500 random moments.
+- **D1, hub and simulated devices.**
+- **D2, Moment model and composer:** a deterministic composer that gives every device exactly one leader and places every live task. Held items are counted, not shown, and inputs change the leader along with their cause.
+- **D3, device link and Rust renderer:** the Fabric link replaces the browser protocol. The renderer is Rust. Expired deadlines step aside, and a held Now-level task still breaks through. Screenshots are in [docs/demo](../docs/demo/).

@@ -1,6 +1,6 @@
-//! Starts the real hub, joins two simulated devices and checks an input reaches both.
+//! Starts the real hub and links two devices to it over the Fabric link.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use fabric_link::{Msg, Screen, recv, send};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ fn start() -> (Hub, String) {
         .port();
     let addr = format!("127.0.0.1:{port}");
     let child = Command::new(env!("CARGO_BIN_EXE_fabric-demo-hub"))
-        .env("FABRIC_DEMO_ADDR", &addr)
+        .env("FABRIC_LINK_ADDR", &addr)
         .spawn()
         .unwrap();
     let t = Instant::now();
@@ -31,57 +31,72 @@ fn start() -> (Hub, String) {
     (Hub(child), addr)
 }
 
-fn request(addr: &str, head: &str, body: &str) -> String {
-    let mut s = TcpStream::connect(addr).unwrap();
-    write!(s, "{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
-    out
-}
-
-fn subscribe(addr: &str, kind: &str) -> BufReader<TcpStream> {
+fn join(addr: &str, kind: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(s, "GET /events?device={kind} HTTP/1.1\r\n\r\n").unwrap();
-    BufReader::new(s)
+    let hello = Msg::Hello {
+        kind: kind.into(),
+        width: 390,
+        height: 780,
+    };
+    send(&mut s, &hello).unwrap();
+    assert!(matches!(recv(&mut s).unwrap(), Msg::Welcome { .. }));
+    s
 }
 
-/// Read SSE lines until one contains `needle`.
-fn wait_for(r: &mut BufReader<TcpStream>, needle: &str) -> String {
-    let mut line = String::new();
+/// Read screens until one matches.
+fn screen_where(s: &mut TcpStream, ok: impl Fn(&Screen) -> bool) -> Screen {
     loop {
-        line.clear();
-        assert!(
-            r.read_line(&mut line).unwrap() > 0,
-            "stream closed before {needle}"
-        );
-        if line.contains(needle) {
-            return line;
+        if let Msg::Screen(sc) = recv(s).unwrap()
+            && ok(&sc)
+        {
+            return sc;
         }
     }
 }
 
 #[test]
-fn asking_on_phone_recomposes_every_device() {
+fn asking_on_the_phone_recomposes_every_device() {
     let (_hub, addr) = start();
-    let mut phone = subscribe(&addr, "phone");
-    wait_for(&mut phone, "Feather Run 3");
-    let mut tv = subscribe(&addr, "tv");
-    wait_for(&mut tv, "event: hello");
-    wait_for(&mut tv, "event: screen");
+    let mut phone = join(&addr, "phone");
+    screen_where(&mut phone, |s| s.leader.id == "shoe" && s.held == 1);
+    let mut tv = join(&addr, "tv");
+    screen_where(&mut tv, |_| true);
 
-    let resp = request(&addr, "POST /input?device=phone HTTP/1.1", "read my update");
-    assert!(resp.contains("\"known\":true"), "{resp}");
-    let line = wait_for(&mut phone, "asked for standup");
-    assert!(line.contains("\"leader\":{\"id\":\"standup\""), "{line}");
-    wait_for(&mut tv, "on your phone");
+    send(
+        &mut phone,
+        &Msg::Input {
+            text: "read my update".into(),
+        },
+    )
+    .unwrap();
+    let s = screen_where(&mut phone, |s| s.leader.id == "standup");
+    assert!(s.cause.contains("asked for standup"), "{}", s.cause);
+    let tv_screen = screen_where(&mut tv, |s| s.cause.contains("asked for standup"));
+    assert_eq!(
+        tv_screen.leader.id, "ride",
+        "the standup cannot lead on a TV"
+    );
 }
 
 #[test]
-fn rejects_unknown_device_and_paths() {
+fn unknown_kinds_and_garbage_are_dropped() {
     let (_hub, addr) = start();
-    assert!(request(&addr, "POST /input?device=toaster HTTP/1.1", "x").starts_with("HTTP/1.1 400"));
-    assert!(request(&addr, "GET /nope HTTP/1.1", "").starts_with("HTTP/1.1 404"));
-    let page = request(&addr, "GET /?device=tv HTTP/1.1", "");
-    assert!(page.contains("EventSource"));
+    let mut s = TcpStream::connect(&addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    send(
+        &mut s,
+        &Msg::Hello {
+            kind: "toaster".into(),
+            width: 1,
+            height: 1,
+        },
+    )
+    .unwrap();
+    assert!(recv(&mut s).is_err(), "link closed without a welcome");
+
+    let mut g = TcpStream::connect(&addr).unwrap();
+    std::io::Write::write_all(&mut g, &[0, 0, 0, 3, 99, 1, 2]).unwrap();
+    // The hub keeps serving others after garbage.
+    join(&addr, "watch");
 }

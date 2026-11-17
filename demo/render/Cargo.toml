@@ -1,0 +1,10 @@
+[package]
+name = "fabric-render"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Demo Fabric software renderer: draws composed screens into a pixel buffer. std only."
+
+[dependencies]
+fabric-link = { path = "../link" }
