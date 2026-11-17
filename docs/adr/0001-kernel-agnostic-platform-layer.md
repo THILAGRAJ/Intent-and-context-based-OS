@@ -14,7 +14,7 @@ The design doc says never to start with a new kernel (the Fuchsia lesson), and t
 2. **All OS access goes through one Platform Abstraction Layer (PAL)**: the crate `core/platform` defines Rust traits, and each kernel gets its own implementation crate. Linux is first: `core/platform-linux`.
 3. **No kernel-specific code outside a platform crate.** Fabric Core crates may not depend on `libc`, `nix`, `rustix`, `procfs`, `/proc` or `/sys` paths, `ioctl`, or `cfg(target_os = ...)` branches. CI enforces this with `cargo xtask check`, which scans sources for kernel-specific code and checks every direct dependency against `deps.allow` (for example, only `fabric-platform-linux` may use `libc`).
 4. **Apps never see the kernel.** Apps run in the Fabric VM and call only Fabric APIs defined by the Fabric App Model (ADR 0003). Porting Fabric to a new kernel needs no app changes.
-5. **The protocols are kernel-neutral.** Fabric's own specs (encoding, wire protocol, Weft, capability protocol) carry no OS-specific types.
+5. **The protocols are kernel-neutral.** Fabric's own specs (encoding, wire protocol, app descriptions, capability protocol) carry no OS-specific types.
 6. **Every port must pass a conformance suite** (`tools/conformance`) before it is supported.
 
 ## The PAL traits (first version)

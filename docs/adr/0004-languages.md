@@ -18,8 +18,8 @@ The rule: **one language for everything Fabric itself runs (Rust)**, our **own l
 | --- | --- | --- |
 | Fabric Core: platform layer, async executor, encoding, identity, handshake, wire protocol, discovery, store, sync, capability runtime, scheduler, Timeline | Rust | Memory safety without a garbage collector, predictable latency, and one codebase that compiles for x86, ARM and RISC-V, servers down to small chips |
 | Fabric VM (app sandbox) | Rust | The sandbox is the security boundary for every app, so it must itself be memory-safe |
-| Screen composer and anticipator | Rust | Runs on every hub and phone in the same process as the core, with deterministic output for testing |
-| Screen language (currently "Weft") | Our own language; its compiler, checker, formatter and language server are written in Rust | Fabric needs to describe meaning (data, actions, importance, what can never be hidden), which no existing UI language does; one Rust compiler is shared by hubs, tools and the browser |
+| Screen composer (rule-based fallback), screen validator and anticipator | Rust | Runs on every hub in the same process as the core, with deterministic output for testing; the AI composer reaches its model through FMI |
+| App descriptions (FAD) and their validator | Data in Fabric Encoding, validated by Rust | Apps state facts, not screens (ADR 0007), so no screen language is needed; the safety validator must be memory-safe and deterministic |
 | App SDK, first | Rust, compiled to Fabric VM bytecode | Gives developers a working SDK immediately with the same safety as the core |
 | App SDK, later | Our own Fabric app language, compiled by a Rust compiler to Fabric VM bytecode | Lets app authors write in terms of intents, capabilities and data classes instead of general-purpose code |
 | Browser presenter | Rust compiled to WebAssembly, with minimal TypeScript glue | The same renderer code as the native presenter; TypeScript is limited to the few calls browsers only expose to JavaScript (events, audio, windows), with no logic in it. WebAssembly here is just the browser's format at the edge, not Fabric's app model |
@@ -48,5 +48,5 @@ The rule: **one language for everything Fabric itself runs (Rust)**, our **own l
 ## Consequences
 
 - Most engineers work in Rust; Kotlin and Swift work is limited to thin shells; a small Zig effort keeps the specs honest.
-- Our own two languages (screen language and app language) need compilers, error messages and editor support; this is planned in P5 and after the preview.
+- Our own app language needs a compiler, error messages and editor support; it comes after the preview. There is no screen language (ADR 0007).
 - A memory bug in Fabric Core is far less likely, which matters for a system that holds a person's whole life.

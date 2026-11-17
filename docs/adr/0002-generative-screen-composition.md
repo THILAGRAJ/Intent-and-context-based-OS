@@ -12,7 +12,7 @@ The design doc already points this way in section 6: "no app grid and no cards o
 
 ## Decision
 
-1. **The unit apps provide is a building block, not a screen.** A Weft block declares typed parts (data, actions), their reshape rules (`free`, `filter`, `hide`, `fixed`), tags, importance hints and confirmation rules. Per-device `layout` blocks become optional hints the composer may use, never fixed layouts.
+1. **The unit apps provide is a building block, not a screen.** Each app states facts about itself in an app description (ADR 0007, which replaces the Weft language planned here): data, importance, liveness, must-show items and actions. Apps provide no layouts.
 2. **A Screen composer generates every screen.** It is the Surface engine from the design doc, given this job. Its inputs are:
    - the **Moment model**: every live task with its intent, deadline, data class, last touch and cause;
    - the **context model**: place, time, motion, connected devices, calendar, active Space, Lens, style;
@@ -28,7 +28,7 @@ The design doc already points this way in section 6: "no app grid and no cards o
 9. **Screen wording is generated for the moment** ("40 g lighter than yours", "you speak third, after Priya and Dev", "11 more summarised"). The Companion writes it; each block has a plain deterministic fallback, and generated wording can never change prices, fixed parts or confirmation steps.
 10. **Audio and haptics are part of the composition.** The music is lowered while a reel plays, the update is read into earbuds, and the watch taps at the right moment.
 11. **Transitions pull focus.** When the leader changes, the screen softens into blur tinted with the incoming task's light and sharpens on the new composition. Light blooms from the cause (a ripple at a touch). Each task carries its own ambient colour.
-12. **First composer is rule-based and deterministic** (same inputs give the same screen) so it can be tested; learned ranking or layout models can be added behind the same interface later, with the same invariant tests.
+12. **A rule-based, deterministic composer is always available** (same inputs give the same screen) and is the fallback; ADR 0007 adds an AI composer whose proposals must pass a deterministic validator before they are shown.
 
 ## Consequences
 

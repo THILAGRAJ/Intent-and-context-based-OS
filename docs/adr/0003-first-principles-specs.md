@@ -26,7 +26,7 @@ The person wants Fabric to define its own protocols, formats and models, the way
    | Fabric Store Format (FSF) | SQLite, ad hoc blobs | On-disk log, content-addressed objects, indexes, encryption at rest |
    | Fabric Capability Protocol (FCP) | JSON Schema manifests, OpenAI tools, MCP | Describing, discovering and invoking actions; streaming results; consent tokens; confirmation; undo; idempotency |
    | Fabric App Model (FAM) | WebAssembly components | App package, permissions, the app interface (ABI), and the Fabric VM that runs apps in a sandbox |
-   | Weft and the Moment model | (was already ours) | Building blocks, Lenses, Spaces, tasks, context, predictions |
+   | Fabric App Description (FAD) and the Moment model | (was the Weft language; see ADR 0007) | Facts each app states (data, importance, liveness, must-show items, actions); the person's Lens and Space rules; tasks, context, predictions |
    | Fabric Surface Protocol (FSP) | (was already ours) | Composed screens, patches, transitions, causes, device ensembles |
    | Fabric Intent and Plan (FIP) | OpenAI-compatible endpoint | How Asks become intent graphs and checked plans; the policy language used by Check |
    | Fabric Model Interface (FMI) | OpenAI-compatible endpoint | How Fabric talks to any AI model: inputs, structured outputs, streaming, cost and privacy class |
@@ -34,7 +34,7 @@ The person wants Fabric to define its own protocols, formats and models, the way
 
 3. **Dependency policy.** Fabric Core uses the Rust language, its standard library, and only the third-party code allowed below. CI enforces an allow-list (`cargo-deny`), so anything new needs an FEP.
    - Allowed: audited cryptographic primitives (point 4), and test-only tools (fuzzers, property testing, benchmarks).
-   - Built in-house: the async executor (inside the platform layer, see ADR 0001), encoding, transport, storage, sync, VM, renderer, Weft compiler, scheduler.
+   - Built in-house: the async executor (inside the platform layer, see ADR 0001), encoding, transport, storage, sync, VM, renderer, app-description validator, composer, scheduler.
    - At the edges only: adapters to existing apps and services (point 5) may use any library, and they live outside `core/`.
 4. **We do not invent cryptography.** Our handshake, identity and storage-encryption protocols are our own designs, but they are built only from established, audited primitives: X25519, Ed25519, ChaCha20-Poly1305, BLAKE3 and HKDF, taken from implementations that have had a public security audit; each chosen crate's audit is recorded next to it in `deps.allow`, and a primitive without one needs an FEP. Cryptographic code takes its randomness only from the platform layer's `Random` trait. Writing our own ciphers, curves or hash functions is a real security risk, and we will not do it. Our protocol designs get formal analysis (for example Tamarin or ProVerif models in `spec/`) and an external security review before the preview ships.
 5. **Compatibility lives at the edges.** Adapters let Fabric work with the existing world without that world shaping the core: HTTP and REST services, MCP servers, AI model APIs, Matter and Home Assistant devices, file shares, browsers (the first presenter runs in a browser through an adapter), and later Android, Windows and Linux apps. Each adapter maps the outside system into FCP capabilities, FDM documents or FSP screens.
