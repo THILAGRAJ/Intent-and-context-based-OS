@@ -1,3 +1,5 @@
+> **Note (2026-11-17):** this design document is AI-generated input, not a specification. Where it conflicts with the decisions in [docs/adr](../adr/), the ADRs win. In particular, the technology in sections 10.1, 10.2, 10.4, 10.10 and 10.13 (tokio, wgpu, WebAssembly components, Protocol Buffers over QUIC, Noise, Automerge, SQLite, llama.cpp or vLLM on devices, per-device card layouts) is replaced by ADRs 0002 to 0006, and screens are generated per moment rather than built from cards (ADR 0002).
+
 # Fabric — Market Research, Experience Design, HLD & LLD
 
 Nov 10, 2026 · @Thilagraj Rajakrishan

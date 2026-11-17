@@ -36,16 +36,16 @@ The person wants Fabric to define its own protocols, formats and models, the way
    - Allowed: audited cryptographic primitives (point 4), and test-only tools (fuzzers, property testing, benchmarks).
    - Built in-house: the async executor (inside the platform layer, see ADR 0001), encoding, transport, storage, sync, VM, renderer, Weft compiler, scheduler.
    - At the edges only: adapters to existing apps and services (point 5) may use any library, and they live outside `core/`.
-4. **We do not invent cryptography.** Our handshake, identity and storage-encryption protocols are our own designs, but they are built only from established, audited primitives: X25519, Ed25519, ChaCha20-Poly1305, BLAKE3 and HKDF, taken from audited implementations. Writing our own ciphers, curves or hash functions is a real security risk, and we will not do it. Our protocol designs get formal analysis (for example Tamarin or ProVerif models in `spec/`) and an external security review before the preview ships.
+4. **We do not invent cryptography.** Our handshake, identity and storage-encryption protocols are our own designs, but they are built only from established, audited primitives: X25519, Ed25519, ChaCha20-Poly1305, BLAKE3 and HKDF, taken from implementations that have had a public security audit; each chosen crate's audit is recorded next to it in `deps.allow`, and a primitive without one needs an FEP. Cryptographic code takes its randomness only from the platform layer's `Random` trait. Writing our own ciphers, curves or hash functions is a real security risk, and we will not do it. Our protocol designs get formal analysis (for example Tamarin or ProVerif models in `spec/`) and an external security review before the preview ships.
 5. **Compatibility lives at the edges.** Adapters let Fabric work with the existing world without that world shaping the core: HTTP and REST services, MCP servers, AI model APIs, Matter and Home Assistant devices, file shares, browsers (the first presenter runs in a browser through an adapter), and later Android, Windows and Linux apps. Each adapter maps the outside system into FCP capabilities, FDM documents or FSP screens.
 6. **Honest limits.** Some things stay out of reach to build from scratch in this stage:
-   - Foundation AI models. We define FMI and our own inference runtime for small models, but large models come from open-weight models through an FMI adapter.
+   - AI models. We define FMI; models are hosted on Ollama and reached through an FMI adapter, and none run on Fabric devices (ADR 0006).
    - Kernels and drivers stay Linux for now (ADR 0001).
    - Browsers are used as a presenter target through an adapter until our native renderer is ready.
 
 ## Consequences
 
-- The Software preview takes longer: about 50 weeks instead of 28 (see PLAN.md).
+- The Software preview takes longer: about 50 weeks instead of 28 with one developer; re-estimated to about 24 weeks with parallel AI workstreams in ADR 0005 (see PLAN.md).
 - Each spec needs a second, independent minimal implementation (in Zig, see ADR 0004) to prove the spec can be implemented from the text alone.
 - Owning the specs lets other companies build Fabric devices and apps from the specs, as the design doc's "open protocol, many makers" principle asks.
 - More security work: our own transport and handshake must be fuzzed, formally modelled and externally reviewed.

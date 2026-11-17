@@ -16,7 +16,7 @@ The design doc already points this way in section 6: "no app grid and no cards o
 2. **A Screen composer generates every screen.** It is the Surface engine from the design doc, given this job. Its inputs are:
    - the **Moment model**: every live task with its intent, deadline, data class, last touch and cause;
    - the **context model**: place, time, motion, connected devices, calendar, active Space, Lens, style;
-   - the **anticipator**: predicted next needs with confidence, from deadlines, calendar, Thread steps and (from P7) learned habits;
+   - the **anticipator**: predicted next needs with confidence, from deadlines, calendar, Thread steps and (from P8) learned habits;
    - the **device**: from its `Hello` (size, shape, inputs, renderer).
    Its output is a full `SurfaceTree` for that device, plus `Patch` messages tagged with their cause.
 3. **The composer must keep the screen rules from section 6.11:** exactly one task leads; deadlines always show a draining bar; nothing disappears, it moves back; every change starts from its cause; Ask is one tap or word away; Companion actions show undo.
@@ -35,4 +35,4 @@ The design doc already points this way in section 6: "no app grid and no cards o
 - Apps cannot rely on a pixel layout; they describe meaning and the composer decides placement.
 - Testing moves from "card X looks like this" to scenario tests (the design doc's scenes 6.5 to 6.9) and invariant tests over random inputs.
 - The Moment model holds every live task of the person across all their devices, so the composer can split one moment across a TV and a watch.
-- The anticipator becomes a first-class component from P3, not only part of the Space switcher.
+- The anticipator becomes a first-class component from P5, not only part of the Space switcher.

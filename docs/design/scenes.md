@@ -1,6 +1,6 @@
 # Fabric concept scenes (from the concept videos)
 
-Five short concept videos show how Fabric composes screens. The videos are in [videos/](videos/). This file describes each one in text so the composer can be built and tested against them. Each scene becomes a scripted test in `tools/scenarios` (see [PLAN.md](../PLAN.md), P3 and the testing plan).
+Five short concept videos show how Fabric composes screens. The videos are in [videos/](videos/). This file describes each one in text so the composer can be built and tested against them. Each scene becomes a scripted test in `tools/scenarios` (see [PLAN.md](../PLAN.md), P5 and P6 and the testing plan).
 
 ## What all five videos share
 

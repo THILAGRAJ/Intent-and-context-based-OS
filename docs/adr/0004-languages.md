@@ -28,7 +28,7 @@ The rule: **one language for everything Fabric itself runs (Rust)**, our **own l
 | Firmware for watches, rings, sensors | Rust (`no_std`) | The same protocol code as the hub, down to microcontrollers |
 | Android companion app and shell | Kotlin, thin shell only, over the Rust core | Android's system APIs and store require it; all logic stays in Rust |
 | iOS, macOS, watchOS apps (later) | Swift, thin shell only, over the Rust core | Apple's platforms require it; all logic stays in Rust |
-| Model interface (FMI) and our own inference engine | Rust | Runs in the core's process model on hubs and phones, with no Python on any device |
+| Model interface (FMI) and the Ollama adapter | Rust | Same process model and safety as the core; models are hosted on Ollama, not run on devices (ADR 0006) |
 | Model training and evaluation research | Python, offline only | The training ecosystem lives there; it stays in research tooling and is never part of the product, any device or any release |
 | Second implementations of each spec | Zig | A different language proves a spec is complete from its text alone; Zig is as fast and light as C, modern, and exercises the spec at the byte level without sharing any Rust code |
 | Specs | Markdown plus Fabric Encoding schema files; Tamarin or ProVerif for formal models | Readable by people, checkable by machines |
@@ -43,7 +43,7 @@ The rule: **one language for everything Fabric itself runs (Rust)**, our **own l
 | Zig | Native, on par with C | Very small, no hidden runtime | Safer than C (bounds checks in safe builds) but no compile-time memory safety | Modern and promising, but not yet 1.0, so the language still changes | Used for the second spec implementations only |
 | Go | Fast, below Rust | Garbage collector and runtime add memory and pauses; not suited to microcontrollers or kernels | Memory-safe | Stable and widely used for servers | Rejected: pauses and footprint hurt real-time screens and small devices |
 | Swift / Kotlin | Fast on their own platforms | Runtime (reference counting or a JVM-style runtime) | Memory-safe | Tied to Apple and Android | Thin platform shells only |
-| Mojo | Aims for native speed for AI code | Young toolchain | Partly | Early-stage and focused on AI, with a limited ecosystem outside it | Watch for the inference engine later; not used now |
+| Mojo | Aims for native speed for AI code | Young toolchain | Partly | Early-stage and focused on AI, with a limited ecosystem outside it | Not used; models are hosted, not run by Fabric (ADR 0006) |
 
 ## Consequences
 
