@@ -8,19 +8,34 @@ At the end, a developer or home-lab user installs Fabric on a mini PC, pairs pho
 
 ## Stage 0: demo first (current priority)
 
-Before the deeper from-scratch work, Fabric is shown working end to end with existing services, doing what the concept videos show (cab ride and evening at home first). Work goes in small mini-stages, each one small pull request of at most about 400 lines, with a pause after each. Devices are simulated as browser windows. The demo is std-only Rust plus a plain browser page; the browser code moves to Rust compiled to WebAssembly later.
+Before the deeper from-scratch work, Fabric is shown working end to end with existing services, doing what the concept videos show (cab ride and evening at home first). Work goes in daily stages of at most about 1000 lines of code (tests not counted), each one pull request that merges only after an independent AI review approves it.
+
+**Real devices, not browser windows.** The target phone has Android wiped. It runs a minimal mainline Linux kernel (postmarketOS-style base) with Fabric as the only userspace program: Fabric draws straight to the display through DRM/KMS and reads touch through evdev, all in Rust, with Linux access only inside the platform layer ([ADR 0001](adr/0001-kernel-agnostic-platform-layer.md)). The hub runs the Fabric hub on Linux. Hub and phone talk over Fabric's own link protocol. The browser page from D1 and D2 stays only as a developer simulator that shows the Rust-rendered frames; it holds no logic of its own.
+
+**Every device runs Fabric natively, with its original OS removed.** Each device class gets a "Fabric image": a minimal base plus Fabric as the only program, all sharing one Rust renderer and the same link to the hub.
+
+| Device | Suggested hardware | Fabric image | Known limits |
+| --- | --- | --- | --- |
+| Phone | OnePlus 6 or 6T (best mainline support); Pixel 3a also works | Mainline Linux, postmarketOS-style base, DRM/KMS display, evdev touch, Wi-Fi | Modem (calls, SMS), cameras and fast charging may not work. Newer phones such as the Pixel 8a have no usable mainline support |
+| Laptop | Any x86 laptop | Same minimal Linux image as the hub, DRM/KMS display, keyboard and touchpad through evdev | Fingerprint readers and some Wi-Fi chips may need extra firmware |
+| TV | Raspberry Pi 5 or a mini PC on HDMI; the TV is only a display | Same image; HDMI-CEC for the TV remote later | Hardware video decoding comes later |
+| Watch | PineTime (nRF52, fully open) | Rust `no_std` Fabric firmware, linked to the phone or hub over Bluetooth LE; draws a reduced screen | Small screen and memory, so the hub sends a compact watch screen. An AsteroidOS-capable watch is a fallback |
+| Hub | CPU-only mini PC | Minimal Linux plus the Fabric hub | None for the demo |
 
 Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA, free), TheMealDB (recipes, free), and mock ride and grocery-delivery services (no free real APIs exist).
 
 | Stage | What you can see when it is done |
 | --- | --- |
-| D1 Hub and simulated devices | A hub you start with one command; two browser windows join as a phone and a TV or watch and show live updates from the hub |
-| D2 Moment model and composer | The hub picks one leading task per device from live tasks, deadlines and context, and pushes whole screens |
-| D3 Screens and motion | Screens look like the videos: depth, task light, countdown bars, blur-and-refocus transitions |
-| D4 App connections | Weather, route ETA and recipe data come from the real services; ride and groceries from mocks, each described by an app description |
-| D5 Actions with confirmation | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
-| D6 Cab ride and evening-at-home scenes | Both scenes play across two windows from a scripted timeline, matching the videos moment by moment |
-| D7 AI composer (optional) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
+| D1 Hub and simulated devices (done) | A hub you start with one command; simulator windows join as devices and get live updates |
+| D2 Moment model and composer (done) | The hub picks one leading task per device and pushes whole screens |
+| D3 Device link and Rust renderer | A `fabric-device` program connects to the hub over Fabric's own link and draws each screen with a Rust software renderer; the simulator only shows its frames. Review follow-ups (Origin check, expired deadlines step aside) |
+| D4 Native display and touch | The renderer draws through DRM/KMS and reads touch through evdev on any Linux machine with a display, so it is ready for the phone |
+| D5 Device images | Build recipes for the phone, laptop and TV images (one shared Linux base) that boot straight into Fabric and join the hub; watch firmware follows after D9 |
+| D6 Screens and motion | Screens look like the videos: depth, task light, countdown bars and rings, blur-and-refocus transitions, watch and TV layouts, the Gate releasing at a natural break |
+| D7 App connections | Weather, route ETA and recipe data come from the real services; ride and groceries from mocks, each described by an app description |
+| D8 Actions with confirmation | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
+| D9 Cab ride and evening-at-home scenes | Both scenes play across the phone and a second device from a scripted timeline, matching the videos moment by moment |
+| D10 AI composer (optional) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
 
 After the demo, the phases below (P0 to P9) follow, each split into mini-stages of the same size.
 
