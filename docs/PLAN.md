@@ -125,4 +125,4 @@ Monitoring: an AI monitoring agent watches CI history and opt-in hub health sign
 - [x] App runtime: our own Fabric VM, interpreter first.
 - [x] Hub hardware: CPU-only hubs are the baseline; a GPU is optional and used when present. Small models must run on CPU.
 - [x] AI models: open-weight models through the FMI adapter, plus our own small-model runtime.
-- [ ] Merging: may AI merge pull requests to `main` once CI and AI review pass, or does the person merge?
+- [x] Merging: AI merges pull requests to `main` once strict CI and an independent AI review pass (decided 2026-11-17); the person reviews at checkpoints.
