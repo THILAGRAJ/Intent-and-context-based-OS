@@ -13,8 +13,8 @@ The design doc says never to start with a new kernel (the Fuchsia lesson), and t
 1. **Linux is the first and only target for the Software preview.**
 2. **All OS access goes through one Platform Abstraction Layer (PAL)**: the crate `core/platform` defines Rust traits, and each kernel gets its own implementation crate. Linux is first: `core/platform-linux`.
 3. **No kernel-specific code outside a platform crate.** Fabric Core crates may not depend on `libc`, `nix`, `rustix`, `procfs`, `/proc` or `/sys` paths, `ioctl`, or `cfg(target_os = ...)` branches. CI enforces this with `cargo-deny` bans and a lint script that fails the build.
-4. **Apps never see the kernel.** Apps are WebAssembly components that call only Fabric APIs (WIT interfaces). Porting Fabric to a new kernel needs no app changes.
-5. **The protocol is kernel-neutral.** Protobuf over QUIC, Weft and capability manifests carry no OS-specific types.
+4. **Apps never see the kernel.** Apps run in the Fabric VM and call only Fabric APIs defined by the Fabric App Model (ADR 0003). Porting Fabric to a new kernel needs no app changes.
+5. **The protocols are kernel-neutral.** Fabric's own specs (encoding, wire protocol, Weft, capability protocol) carry no OS-specific types.
 6. **Every port must pass a conformance suite** (`tools/conformance`) before it is supported.
 
 ## The PAL traits (first version)
@@ -23,19 +23,19 @@ The design doc says never to start with a new kernel (the Fuchsia lesson), and t
 | --- | --- | --- |
 | `ProcessHost` and `Sandbox` | Start, stop and limit Fabric services and app hosts; CPU, memory and I/O limits; isolation | Processes, cgroups v2, namespaces, seccomp |
 | `Storage` | Durable files, atomic writes, fsync, free space, encrypted volumes | ext4/btrfs files, fscrypt or LUKS |
-| `Network` | Sockets for QUIC (UDP), TCP, interface list and change events, mDNS multicast | tokio sockets, netlink |
+| `Network` | Sockets for QUIC (UDP), TCP, interface list and change events, mDNS multicast | Kernel sockets and epoll through Fabric's own executor, netlink |
 | `Devices` and `Input` | Discover devices, hotplug, Bluetooth, USB, input events, sensors | udev, BlueZ, evdev |
 | `Display` and `Audio` | Surfaces to draw on, refresh rate, audio out and in | DRM/KMS or Wayland, PipeWire |
 | `Power` | Battery state, on-AC, sleep and wake, thermal state | UPower, sysfs via the platform crate only |
-| `Keystore` and `Crypto` | Hardware-backed keys, sealing, secure random, attestation | TPM 2.0 via tss-esapi, kernel keyring |
-| `Clock` and `Timers` | Wall and monotonic time, timers | std and tokio time |
+| `Keystore` and `Crypto` | Hardware-backed keys, sealing, secure random, attestation | TPM 2.0 (Fabric's own command client), kernel keyring; audited crypto primitives |
+| `Clock` and `Timers` | Wall and monotonic time, timers | std time and Fabric's own executor timers |
 | `Update` | Install a new system image, mark good, roll back | A/B slots (later); package swap in the preview |
 
 The traits are async where the operation can block, return Fabric error types (never `errno`), and carry a capability description so the hub can report what a node supports in its `Hello` message.
 
 ## What a kernel port must provide
 
-- A Rust target that compiles Fabric Core: Rust `std` plus an async runtime, either native or through a POSIX or WASI shim.
+- A Rust target that compiles Fabric Core: Rust `std` (native or through a shim) plus the platform layer's executor hooks (wake-ups, timers, I/O readiness). Fabric's async executor is our own (ADR 0003), so no third-party runtime has to be ported.
 - An implementation crate for every PAL trait, or a declared "not supported" for optional ones (for example `Display` on a headless hub).
 - A green run of the conformance suite.
 
@@ -44,7 +44,7 @@ The traits are async where the operation can block, return Fabric error types (n
 One test suite, written only against the PAL traits and run against any implementation:
 
 - Contract tests per trait: atomic write survives a simulated crash, sandbox limits are enforced, a key sealed to the device cannot be read without it, network change events arrive.
-- Whole-node tests: a node built on the port pairs with a Linux hub, syncs a Vault slice, renders a Surface and runs a Wasm app.
+- Whole-node tests: a node built on the port pairs with a Linux hub, syncs a Vault slice, renders a screen and runs a Fabric app.
 - Security tests: a sandboxed app cannot reach files, sockets or devices it was not granted.
 
 The Linux implementation runs this suite on every PR from P0 onward.
