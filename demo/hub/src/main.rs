@@ -57,7 +57,10 @@ fn handle(hub: &Hub, stream: TcpStream) -> std::io::Result<()> {
         ("GET", "/devices") => respond(&stream, "200 OK", "application/json", &hub.ensemble_json()),
         ("GET", "/events") if valid_kind(device) => {
             start_sse(&stream)?;
-            hub.join(device, stream.try_clone()?);
+            let sink = stream.try_clone()?;
+            // A frozen tab must not block the hub while it holds its lock.
+            sink.set_write_timeout(Some(Duration::from_secs(2)))?;
+            hub.join(device, sink);
             Ok(())
         }
         ("POST", "/input") if valid_kind(device) => {
