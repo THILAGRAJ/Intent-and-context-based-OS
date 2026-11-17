@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fabric device</title>
+<style>
+  :root { --bg:#07080c; --fg:#eef0f6; --dim:#8a90a2; --light:#7b6cff; }
+  html,body { margin:0; height:100%; background:#000; color:var(--fg);
+    font:16px/1.4 system-ui, sans-serif; display:grid; place-items:center; }
+  #screen { position:relative; overflow:hidden; background:radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--light) 25%, transparent), var(--bg) 70%);
+    transition:filter .35s, background .6s; }
+  .phone  #screen { width:390px; height:780px; border-radius:42px; }
+  .watch  #screen { width:240px; height:240px; border-radius:50%; font-size:13px; }
+  .tv     #screen { width:min(96vw,1280px); aspect-ratio:16/9; border-radius:8px; }
+  .tablet #screen { width:min(90vw,820px); aspect-ratio:4/3; border-radius:24px; }
+  .laptop #screen { width:min(96vw,1100px); aspect-ratio:16/10; border-radius:10px; }
+  .blur #screen { filter:blur(10px) saturate(1.4); }
+  #lead { position:absolute; inset:18% 8% auto 8%; font-size:1.8em; font-weight:600; }
+  #cause { color:var(--dim); font-size:.6em; font-weight:400; display:block; margin-top:.4em; }
+  #edge { position:absolute; left:8%; right:8%; bottom:16%; color:var(--dim); filter:blur(.4px); }
+  #ask { position:absolute; left:8%; right:8%; bottom:5%; display:flex; gap:.5em; }
+  #ask input { flex:1; background:#ffffff14; border:0; border-radius:99px; color:var(--fg); padding:.6em 1em; font:inherit; }
+  .watch #ask, .watch #edge { display:none; } .watch #lead { inset:30% 14% auto 14%; text-align:center; font-size:1.3em; }
+  .ripple { position:absolute; width:20px; height:20px; margin:-10px; border-radius:50%;
+    background:var(--light); animation:rip .7s ease-out forwards; pointer-events:none; }
+  @keyframes rip { to { transform:scale(18); opacity:0; } }
+</style>
+</head>
+<body>
+<div id="screen">
+  <div id="lead">Connecting to hub…<span id="cause"></span></div>
+  <div id="edge"></div>
+  <form id="ask"><input id="q" placeholder="Ask or say something" autocomplete="off"></form>
+</div>
+<script>
+const kind = new URLSearchParams(location.search).get("device") || "phone";
+document.body.className = kind;
+document.title = "Fabric " + kind;
+const $ = id => document.getElementById(id);
+let lastTouch = null;
+
+$("screen").addEventListener("pointerdown", e => {
+  const r = $("screen").getBoundingClientRect();
+  lastTouch = { x: e.clientX - r.left, y: e.clientY - r.top };
+});
+
+function ripple(at) {
+  const d = document.createElement("div");
+  d.className = "ripple";
+  d.style.left = at.x + "px"; d.style.top = at.y + "px";
+  $("screen").appendChild(d);
+  setTimeout(() => d.remove(), 800);
+}
+
+function lead(text, cause) {
+  document.body.classList.add("blur");
+  setTimeout(() => {
+    $("lead").firstChild.textContent = text;
+    $("cause").textContent = cause;
+    document.body.classList.remove("blur");
+  }, 350);
+}
+
+const es = new EventSource("/events?device=" + encodeURIComponent(kind));
+es.addEventListener("hello", e => lead("This is your " + kind, "joined the hub as device " + JSON.parse(e.data).id));
+es.addEventListener("ensemble", e => {
+  const others = JSON.parse(e.data).map(d => d.kind).filter(k => k !== kind);
+  $("edge").textContent = others.length ? "Also here: " + others.join(", ") : "No other devices yet";
+});
+es.addEventListener("input", e => {
+  const m = JSON.parse(e.data);
+  if (m.from === kind && lastTouch) ripple(lastTouch);
+  lead(m.text, m.from === kind ? "you said this here" : "from your " + m.from);
+});
+es.onerror = () => { $("cause").textContent = "hub unreachable, retrying"; };
+
+$("ask").addEventListener("submit", e => {
+  e.preventDefault();
+  const text = $("q").value.trim();
+  if (!text) return;
+  $("q").value = "";
+  fetch("/input?device=" + encodeURIComponent(kind), { method: "POST", body: text });
+});
+</script>
+</body>
+</html>
