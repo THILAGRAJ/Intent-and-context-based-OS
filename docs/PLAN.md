@@ -6,6 +6,24 @@ We build the design doc's first roadmap stage, the **Software preview**, from fi
 
 At the end, a developer or home-lab user installs Fabric on a mini PC, pairs phones, laptops, TVs and watches over Fabric's own protocol, sees screens generated for the moment across those devices, and asks the Companion to act through checked capabilities.
 
+## Stage 0: demo first (current priority)
+
+Before the deeper from-scratch work, Fabric is shown working end to end with existing services, doing what the concept videos show (cab ride and evening at home first). Work goes in small mini-stages, each one small pull request of at most about 400 lines, with a pause after each. Devices are simulated as browser windows. The demo is std-only Rust plus a plain browser page; the browser code moves to Rust compiled to WebAssembly later.
+
+Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA, free), TheMealDB (recipes, free), and mock ride and grocery-delivery services (no free real APIs exist).
+
+| Stage | What you can see when it is done |
+| --- | --- |
+| D1 Hub and simulated devices | A hub you start with one command; two browser windows join as a phone and a TV or watch and show live updates from the hub |
+| D2 Moment model and composer | The hub picks one leading task per device from live tasks, deadlines and context, and pushes whole screens |
+| D3 Screens and motion | Screens look like the videos: depth, task light, countdown bars, blur-and-refocus transitions |
+| D4 App connections | Weather, route ETA and recipe data come from the real services; ride and groceries from mocks, each described by an app description |
+| D5 Actions with confirmation | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
+| D6 Cab ride and evening-at-home scenes | Both scenes play across two windows from a scripted timeline, matching the videos moment by moment |
+| D7 AI composer (optional) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
+
+After the demo, the phases below (P0 to P9) follow, each split into mini-stages of the same size.
+
 ## Ground rules (decided)
 
 - **First principles, specs first** ([ADR 0003](adr/0003-first-principles-specs.md)). Fabric owns its wire protocol, identity, sync, storage, capability protocol, app model, screen language and model interface. Every spec lives in `spec/` with examples, test vectors and a conformance suite, and changes through Fabric Enhancement Proposals (FEPs). Reuse and speed to market are not the goal.
