@@ -46,6 +46,6 @@ The person wants Fabric to define its own protocols, formats and models, the way
 ## Consequences
 
 - The Software preview takes longer: about 50 weeks instead of 28 (see PLAN.md).
-- Each spec needs a second, independent minimal implementation (for example a small TypeScript or Python decoder) to prove the spec can be implemented from the text alone.
+- Each spec needs a second, independent minimal implementation (in Zig, see ADR 0004) to prove the spec can be implemented from the text alone.
 - Owning the specs lets other companies build Fabric devices and apps from the specs, as the design doc's "open protocol, many makers" principle asks.
 - More security work: our own transport and handshake must be fuzzed, formally modelled and externally reviewed.
