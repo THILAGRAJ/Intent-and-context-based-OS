@@ -1,0 +1,9 @@
+[package]
+name = "fabric-demo-hub"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Demo hub (D1): serves simulated devices over HTTP and Server-Sent Events. std only."
+
+[dependencies]
