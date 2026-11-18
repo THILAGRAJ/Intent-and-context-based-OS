@@ -70,9 +70,9 @@ impl Hub {
         Self::refresh(&mut g);
     }
 
-    /// An input from one device changes the Moment; every screen is recomposed.
-    /// Returns whether the input referred to a known task.
-    pub fn input(&self, from: &str, text: &str) -> bool {
+    /// An input from one device (`id` is its link; 0 for a recorded input) changes the
+    /// Moment; every screen is recomposed. Returns whether the input referred to a known task.
+    pub fn input(&self, id: u64, from: &str, text: &str) -> bool {
         let mut g = self.inner.lock().unwrap();
         if text.starts_with("act:") {
             let kind = KINDS
@@ -81,7 +81,8 @@ impl Hub {
                 .copied()
                 .unwrap_or("phone");
             let g = &mut *g;
-            let done = crate::actions::act(&mut g.moment, &g.catalog, kind, text, now());
+            let asker = crate::actions::Asker { kind, id };
+            let done = crate::actions::act(&mut g.moment, &g.catalog, asker, text, now());
             Self::refresh(g);
             return done;
         }
@@ -91,6 +92,17 @@ impl Hub {
         }
         Self::refresh(&mut g);
         known
+    }
+
+    /// One recorded input. Touches and words go through the same path as a device's.
+    pub fn replay(&self, e: &crate::replay::Event) {
+        let mut g = self.inner.lock().unwrap();
+        if let Some((from, text)) = crate::replay::apply(&mut g.moment, e, now()) {
+            drop(g);
+            self.input(0, &from, &text);
+            return;
+        }
+        Self::refresh(&mut g);
     }
 
     /// Live facts from an app connection; screens are recomposed if the task is here.

@@ -12,6 +12,7 @@ mod compose;
 mod gate;
 mod hub;
 mod moment;
+mod replay;
 
 use fabric_link::{Msg, recv};
 use fabric_secure::{Keypair, accept, keyring};
@@ -35,13 +36,25 @@ fn main() -> std::io::Result<()> {
     })?);
     let listener = TcpListener::bind(&addr)?;
     println!("Fabric demo hub: link on {addr}");
-    let scene = std::env::var("FABRIC_SCENE").unwrap_or_default();
-    let start = if scene == "evening" {
-        moment::evening(now())
-    } else {
-        moment::cab_ride(now())
-    };
-    let hub = Arc::new(Hub::new(start));
+    let hub = Arc::new(Hub::new(moment::Moment::default()));
+    // Recorded inputs to replay (FABRIC_SCENE: cab-ride, evening, or none for live apps only).
+    let scene = std::env::var("FABRIC_SCENE").unwrap_or_else(|_| "cab-ride".into());
+    if scene != "none" {
+        let events = replay::scene(&scene).ok_or_else(|| {
+            std::io::Error::other(format!(
+                "no recorded scene {scene}; try cab-ride or evening"
+            ))
+        })?;
+        let player = hub.clone();
+        thread::spawn(move || {
+            let start = std::time::Instant::now();
+            for e in events {
+                let at = start + Duration::from_secs(e.at);
+                thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+                player.replay(&e);
+            }
+        });
+    }
     if std::env::var("FABRIC_OFFLINE").is_err() {
         connect_apps(hub.clone());
     }
@@ -136,7 +149,7 @@ fn serve(hub: &Hub, stream: TcpStream, me: &Keypair, keys: &Path) -> std::io::Re
         match recv(&mut link) {
             Ok(Msg::Input { text }) => {
                 let text: String = text.trim().chars().take(200).collect();
-                hub.input(&kind, &text);
+                hub.input(id, &kind, &text);
             }
             Ok(_) => {}
             Err(e) => break Err(e),

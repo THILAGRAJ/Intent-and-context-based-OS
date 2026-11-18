@@ -1,6 +1,7 @@
 mod composer {
     use crate::compose::{Device, Screen, compose};
-    use crate::moment::{Moment, cab_ride};
+    use crate::moment::Moment;
+    use crate::replay::opening;
 
     const NOW: u64 = 1_000_000;
 
@@ -31,9 +32,104 @@ mod composer {
         }
     }
 
+    /// One moment of a played scene: when, each device's leader, what was held, and why.
+    struct Frame {
+        at: u64,
+        leaders: Vec<&'static str>,
+        held: Vec<&'static str>,
+        cause: String,
+    }
+
+    /// Play a whole recorded scene through the engine the way the hub does: recorded
+    /// events at their second, a gate and expiry tick every 5 s, and every device composed
+    /// after each step, with the composer's rules checked every time.
+    fn play(name: &str, kinds: &[&str], until: u64) -> Vec<Frame> {
+        let events = crate::replay::scene(name).unwrap();
+        let (d, mut m, mut out) = (devs(kinds), Moment::default(), vec![]);
+        for at in 0..=until {
+            let now = NOW + at;
+            for e in events.iter().filter(|e| e.at == at) {
+                if let Some((from, text)) = crate::replay::apply(&mut m, e, now) {
+                    m.apply_input(&from, &text, now);
+                }
+            }
+            if at % 5 == 0 {
+                crate::gate::release(&mut m, now);
+                crate::actions::expire(&mut m, now);
+            }
+            let s = compose(&m, &d, now);
+            check_invariants(&m, &d, &s);
+            out.push(Frame {
+                at,
+                leaders: s.iter().map(|s| s.leader).collect(),
+                held: m.tasks.iter().filter(|t| !t.live()).map(|t| t.id).collect(),
+                cause: m.cause.clone(),
+            });
+        }
+        out
+    }
+
+    fn at(frames: &[Frame], t: u64) -> &Frame {
+        &frames[t as usize]
+    }
+
+    #[test]
+    fn the_cab_ride_plays_out_live() {
+        let f = play("cab-ride", &["phone", "watch", "tv"], 900);
+        // Arun's question waits while the person chooses shoes, then comes in at a break.
+        let first_in = f.iter().find(|f| f.held.is_empty()).unwrap().at;
+        assert!((45..=120).contains(&first_in), "released at {first_in}");
+        assert!(f[..first_in as usize].iter().all(|f| f.held == ["arun"]));
+        assert!(at(&f, first_in).cause.contains("natural break"));
+        // The shoe leads the phone until its order window closes, then the ride does.
+        assert!(f[..590].iter().all(|f| f.leaders[0] == "shoe"));
+        assert_eq!(at(&f, 720).leaders[0], "ride", "the cab is arriving");
+        // Once the ride is due, the next thing in the day leads.
+        assert_eq!(at(&f, 900).leaders[0], "standup");
+        // The watch never shows what cannot fit on it.
+        assert!(
+            f.iter()
+                .all(|f| !["shoe", "standup"].contains(&f.leaders[1]))
+        );
+    }
+
+    #[test]
+    fn the_evening_plays_out_live() {
+        let f = play("evening", &["tablet", "phone", "tv"], 900);
+        assert_eq!(at(&f, 0).leaders[0], "dinner", "cooking leads the tablet");
+        // Aanya's homework question waits for the cooking step to end.
+        assert!(f[30..360].iter().all(|f| f.held.contains(&"aanya")));
+        assert!(f[360..].iter().all(|f| f.held.is_empty()));
+        // Mom's call breaks through the Gate on every device until it ends.
+        assert!(
+            f[200..330]
+                .iter()
+                .all(|f| f.leaders.iter().all(|l| *l == "mom"))
+        );
+        assert!(f[330..].iter().all(|f| !f.leaders.contains(&"mom")));
+        assert!(at(&f, 330).cause.contains("ended"));
+        // The delivery at the door leads the tablet, then steps aside when its time passes.
+        assert_eq!(at(&f, 730).leaders[0], "groceries");
+        assert_eq!(at(&f, 730).cause, "groceries at the door");
+        assert_ne!(at(&f, 900).leaders[0], "groceries");
+    }
+
+    #[test]
+    fn the_same_inputs_give_the_same_screens() {
+        let (a, b) = (
+            play("evening", &["tablet", "tv"], 400),
+            play("evening", &["tablet", "tv"], 400),
+        );
+        assert!(
+            a.iter()
+                .zip(&b)
+                .all(|(a, b)| a.leaders == b.leaders && a.cause == b.cause)
+        );
+    }
+
     #[test]
     fn cab_ride_phone_and_watch() {
-        let m = cab_ride(NOW);
+        let m = opening("cab-ride", NOW);
         let d = devs(&["watch", "phone"]);
         let s = compose(&m, &d, NOW);
         check_invariants(&m, &d, &s);
@@ -49,7 +145,7 @@ mod composer {
 
     #[test]
     fn touch_and_ask_change_the_leader_with_a_cause() {
-        let mut m = cab_ride(NOW);
+        let mut m = opening("cab-ride", NOW);
         let d = devs(&["phone"]);
         assert!(m.apply_input("phone", "touch:reel", NOW + 180));
         assert_eq!(compose(&m, &d, NOW + 180)[0].leader, "reel");
@@ -61,8 +157,12 @@ mod composer {
 
     #[test]
     fn now_level_leads_everywhere() {
-        let mut m = cab_ride(NOW);
-        m.tasks[5].now_level = true;
+        let mut m = opening("cab-ride", NOW);
+        m.tasks
+            .iter_mut()
+            .find(|t| t.id == "music")
+            .unwrap()
+            .now_level = true;
         let d = devs(&["phone", "tv", "watch"]);
         let s = compose(&m, &d, NOW);
         check_invariants(&m, &d, &s);
@@ -71,7 +171,7 @@ mod composer {
 
     #[test]
     fn an_expired_deadline_steps_aside() {
-        let m = cab_ride(NOW);
+        let m = opening("cab-ride", NOW);
         let d = devs(&["phone"]);
         let later = NOW + 11 * 60;
         let s = compose(&m, &d, later);
@@ -81,7 +181,7 @@ mod composer {
 
     #[test]
     fn a_held_now_level_task_still_breaks_through() {
-        let mut m = cab_ride(NOW);
+        let mut m = opening("cab-ride", NOW);
         let arun = m.tasks.iter_mut().find(|t| t.id == "arun").unwrap();
         arun.now_level = true;
         let s = compose(&m, &devs(&["phone", "watch"]), NOW);
@@ -91,7 +191,7 @@ mod composer {
 
     #[test]
     fn link_screen_carries_deadline_window_and_pointers() {
-        let m = cab_ride(NOW);
+        let m = opening("cab-ride", NOW);
         let s = compose(&m, &devs(&["phone", "tv"]), NOW);
         let phone = crate::hub::to_link(&s[0], &m, NOW + 60);
         assert_eq!(phone.leader.id, "shoe");
@@ -103,7 +203,7 @@ mod composer {
 
     #[test]
     fn same_inputs_same_screens() {
-        let m = cab_ride(NOW);
+        let m = opening("cab-ride", NOW);
         let d = devs(&["tv", "phone", "watch", "laptop"]);
         assert_eq!(compose(&m, &d, NOW), compose(&m, &d, NOW));
     }
@@ -117,7 +217,7 @@ mod composer {
             (seed >> 33) % n
         };
         for _ in 0..500 {
-            let mut m = cab_ride(NOW);
+            let mut m = opening("cab-ride", NOW);
             for t in &mut m.tasks {
                 t.importance = next(10) as u32;
                 t.held = next(5) == 0;
@@ -140,13 +240,13 @@ mod composer {
 
 mod gate {
     use crate::gate::{QUIET, SETTLING, at_break, release};
-    use crate::moment::cab_ride;
+    use crate::replay::opening;
 
     const NOW: u64 = 1_000_000;
 
     #[test]
     fn arun_waits_while_the_shoes_are_being_chosen() {
-        let mut m = cab_ride(NOW);
+        let mut m = opening("cab-ride", NOW);
         assert_eq!(release(&mut m, NOW + 30), 0, "still choosing");
         let arun = m.tasks.iter().find(|t| t.id == "arun").unwrap();
         assert!(arun.held);
@@ -158,7 +258,7 @@ mod gate {
 
     #[test]
     fn touching_or_asking_keeps_the_gate_shut() {
-        let mut m = cab_ride(NOW);
+        let mut m = opening("cab-ride", NOW);
         m.busy_until = None;
         m.apply_input("phone", "touch:reel", NOW + 100);
         assert!(!at_break(&m, NOW + 100 + QUIET - 1));
@@ -167,7 +267,7 @@ mod gate {
 
     #[test]
     fn words_that_match_no_task_still_count_as_activity() {
-        let mut m = cab_ride(NOW);
+        let mut m = opening("cab-ride", NOW);
         m.busy_until = None;
         assert!(!m.apply_input("phone", "hmm, let me think", NOW + 100));
         assert!(!at_break(&m, NOW + 100 + QUIET - 1));
@@ -175,7 +275,7 @@ mod gate {
 
     #[test]
     fn a_deadline_about_to_fall_due_keeps_the_gate_shut() {
-        let mut m = cab_ride(NOW);
+        let mut m = opening("cab-ride", NOW);
         m.busy_until = None;
         let shoe_due = NOW + 10 * 60;
         assert!(!at_break(&m, shoe_due - SETTLING));
@@ -188,9 +288,21 @@ mod gate {
 }
 
 mod actions {
-    use crate::actions::{ASK_SECS, CONFIRM, Decision, UNDO, UNDO_SECS, act, decide, expire};
+    use crate::actions::{
+        ASK_SECS, Asker, CONFIRM, Decision, UNDO, UNDO_SECS, act, decide, expire,
+    };
     use crate::apps::{catalog, describe::Effect};
-    use crate::moment::{Moment, cab_ride, evening};
+    use crate::hub::KINDS;
+    use crate::moment::Moment;
+    use crate::replay::opening;
+
+    /// The one device of each kind in these tests.
+    fn ask(kind: &'static str) -> Asker {
+        Asker {
+            kind,
+            id: KINDS.iter().position(|k| *k == kind).unwrap() as u64 + 1,
+        }
+    }
 
     const NOW: u64 = 1_000_000;
 
@@ -214,8 +326,8 @@ mod actions {
 
     #[test]
     fn buying_asks_first_on_the_phone_and_shows_the_price() {
-        let (c, mut m) = (catalog(), cab_ride(NOW));
-        assert!(act(&mut m, &c, "phone", "act:shoe:Buy", NOW));
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        assert!(act(&mut m, &c, ask("phone"), "act:shoe:Buy", NOW));
         let q = task(&m, CONFIRM).expect("a question");
         assert_eq!(q.fits, ["phone"], "asked only where it was pressed");
         assert!(
@@ -228,8 +340,14 @@ mod actions {
             "nothing bought yet"
         );
         // The TV cannot say yes for the phone.
-        assert!(!act(&mut m, &c, "tv", "act:confirm:Confirm", NOW + 1));
-        assert!(act(&mut m, &c, "phone", "act:confirm:Confirm", NOW + 2));
+        assert!(!act(&mut m, &c, ask("tv"), "act:confirm:Confirm", NOW + 1));
+        assert!(act(
+            &mut m,
+            &c,
+            ask("phone"),
+            "act:confirm:Confirm",
+            NOW + 2
+        ));
         let shoe = task(&m, "shoe").unwrap();
         assert_eq!(shoe.title, "Ordered: Feather Run 3");
         assert_eq!(shoe.actions, [UNDO]);
@@ -240,39 +358,47 @@ mod actions {
 
     #[test]
     fn cancel_and_expiry_do_nothing() {
-        let (c, mut m) = (catalog(), cab_ride(NOW));
-        act(&mut m, &c, "phone", "act:arun:Yes", NOW);
-        assert!(act(&mut m, &c, "phone", "act:confirm:Cancel", NOW + 1));
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        act(&mut m, &c, ask("phone"), "act:arun:Yes", NOW);
+        assert!(act(&mut m, &c, ask("phone"), "act:confirm:Cancel", NOW + 1));
         assert!(m.timeline.is_empty() && m.pending.is_none());
-        act(&mut m, &c, "phone", "act:shoe:Buy", NOW + 2);
+        act(&mut m, &c, ask("phone"), "act:shoe:Buy", NOW + 2);
         expire(&mut m, NOW + 2 + ASK_SECS + 1);
         assert!(task(&m, CONFIRM).is_none() && m.pending.is_none());
-        assert!(!act(&mut m, &c, "phone", "act:confirm:Confirm", NOW + 100));
+        assert!(!act(
+            &mut m,
+            &c,
+            ask("phone"),
+            "act:confirm:Confirm",
+            NOW + 100
+        ));
         assert!(m.timeline.is_empty(), "a late yes buys nothing");
     }
 
     #[test]
     fn actions_without_effect_run_at_once_and_undo_restores() {
-        let (c, mut m) = (catalog(), cab_ride(NOW));
-        assert!(act(&mut m, &c, "tv", "act:reel:Play", NOW));
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        assert!(act(&mut m, &c, ask("tv"), "act:reel:Play", NOW));
         assert!(task(&m, CONFIRM).is_none(), "playing needs no question");
         assert_eq!(task(&m, "reel").unwrap().title, "Done: Play");
-        assert!(act(&mut m, &c, "tv", "act:reel:Undo", NOW + 10));
+        assert!(act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 10));
         let reel = task(&m, "reel").unwrap();
         assert_eq!(reel.title, "10K pacing");
         assert_eq!(reel.actions, ["Play"]);
         assert!(m.timeline[0].undone);
         assert!(
-            !act(&mut m, &c, "tv", "act:reel:Undo", NOW + 11),
+            !act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 11),
             "undo once"
         );
     }
 
     #[test]
     fn undo_stops_after_five_minutes() {
-        let (c, mut m) = (catalog(), evening(NOW));
-        act(&mut m, &c, "tablet", "act:groceries:Unlock door", NOW);
-        act(&mut m, &c, "tablet", "act:confirm:Confirm", NOW + 1);
+        let (c, mut m) = (catalog(), opening("evening", NOW));
+        let at_door = crate::replay::scene("evening").unwrap();
+        crate::replay::apply(&mut m, at_door.iter().find(|e| e.at == 720).unwrap(), NOW);
+        act(&mut m, &c, ask("tablet"), "act:groceries:Unlock door", NOW);
+        act(&mut m, &c, ask("tablet"), "act:confirm:Confirm", NOW + 1);
         assert_eq!(
             task(&m, "groceries").unwrap().title,
             "Door unlocked for the rider"
@@ -282,7 +408,7 @@ mod actions {
         assert!(!act(
             &mut m,
             &c,
-            "tablet",
+            ask("tablet"),
             "act:groceries:Undo",
             NOW + 2 + UNDO_SECS
         ));
@@ -290,23 +416,29 @@ mod actions {
 
     #[test]
     fn screens_cannot_invent_actions_or_tasks() {
-        let (c, mut m) = (catalog(), cab_ride(NOW));
-        assert!(!act(&mut m, &c, "phone", "act:shoe:Delete everything", NOW));
-        assert!(!act(&mut m, &c, "phone", "act:nothing:Buy", NOW));
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        assert!(!act(
+            &mut m,
+            &c,
+            ask("phone"),
+            "act:shoe:Delete everything",
+            NOW
+        ));
+        assert!(!act(&mut m, &c, ask("phone"), "act:nothing:Buy", NOW));
         assert!(
-            !act(&mut m, &c, "phone", "act:confirm:Confirm", NOW),
+            !act(&mut m, &c, ask("phone"), "act:confirm:Confirm", NOW),
             "nothing to confirm"
         );
-        assert!(!act(&mut m, &c, "phone", "shoe:Buy", NOW));
+        assert!(!act(&mut m, &c, ask("phone"), "shoe:Buy", NOW));
         assert!(m.timeline.is_empty());
     }
 
     #[test]
     fn an_action_no_description_knows_asks_first() {
-        let (c, mut m) = (catalog(), cab_ride(NOW));
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
         let shoe = m.tasks.iter_mut().find(|t| t.id == "shoe").unwrap();
         shoe.actions.push("Gift it");
-        act(&mut m, &c, "phone", "act:shoe:Gift it", NOW);
+        act(&mut m, &c, ask("phone"), "act:shoe:Gift it", NOW);
         assert_eq!(m.pending.as_ref().unwrap().effect, Effect::Unknown);
         assert!(
             task(&m, CONFIRM)
@@ -320,11 +452,62 @@ mod actions {
     #[test]
     fn the_composer_shows_the_question_only_where_it_was_asked() {
         use crate::compose::{Device, compose};
-        let (c, mut m) = (catalog(), cab_ride(NOW));
-        act(&mut m, &c, "phone", "act:shoe:Buy", NOW);
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        act(&mut m, &c, ask("phone"), "act:shoe:Buy", NOW);
         let devs = [("phone", 1), ("tv", 2)].map(|(k, id)| Device { id, kind: k.into() });
         let s = compose(&m, &devs, NOW + 1);
         assert_eq!(s[0].leader, CONFIRM, "the question leads on the phone");
         assert!(s[1].leader != CONFIRM && s[1].rest.iter().all(|p| p.task != CONFIRM));
+    }
+
+    #[test]
+    fn a_second_phone_cannot_answer_for_the_first() {
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        act(&mut m, &c, ask("phone"), "act:shoe:Buy", NOW);
+        let other = Asker {
+            kind: "phone",
+            id: 99,
+        };
+        assert!(!act(&mut m, &c, other, "act:confirm:Confirm", NOW + 1));
+        assert!(m.pending.is_some(), "the question still stands");
+    }
+
+    #[test]
+    fn a_yes_counts_only_for_the_facts_it_saw() {
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        act(&mut m, &c, ask("phone"), "act:shoe:Buy", NOW);
+        // The shop changes the price while the question is up.
+        m.tasks.iter_mut().find(|t| t.id == "shoe").unwrap().lines[0] = "₹9,499".into();
+        assert!(act(
+            &mut m,
+            &c,
+            ask("phone"),
+            "act:confirm:Confirm",
+            NOW + 1
+        ));
+        assert!(
+            m.timeline.is_empty(),
+            "nothing bought at a price never shown"
+        );
+        let q = task(&m, CONFIRM).expect("asked again");
+        assert!(q.lines.iter().any(|l| l.contains("₹9,499")));
+        assert!(act(
+            &mut m,
+            &c,
+            ask("phone"),
+            "act:confirm:Confirm",
+            NOW + 2
+        ));
+        assert_eq!(m.timeline.len(), 1);
+    }
+
+    #[test]
+    fn a_sent_message_offers_no_undo() {
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        act(&mut m, &c, ask("phone"), "act:arun:Yes", NOW);
+        assert_eq!(m.pending.as_ref().unwrap().effect, Effect::Send);
+        act(&mut m, &c, ask("phone"), "act:confirm:Confirm", NOW + 1);
+        assert!(task(&m, "arun").unwrap().actions.is_empty());
+        assert!(!act(&mut m, &c, ask("phone"), "act:arun:Undo", NOW + 2));
     }
 }

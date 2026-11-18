@@ -197,7 +197,7 @@ fn places_parse_and_are_checked() {
 #[test]
 fn updates_land_on_the_moment() {
     let now = 1_000_000;
-    let mut m = crate::moment::cab_ride(now);
+    let mut m = crate::replay::opening("cab-ride", now);
     let u = Ride { from: FROM, to: TO }.update(&recorded()).unwrap();
     assert!(m.apply(&u, now));
     let ride = m.tasks.iter().find(|t| t.id == "ride").unwrap();
@@ -205,7 +205,7 @@ fn updates_land_on_the_moment() {
     assert_eq!(ride.window, 14 * 60, "the bar keeps its full length");
     let dinner = Recipe { dish: "x".into() }.update(&recorded()).unwrap();
     assert!(!m.apply(&dinner, now), "no dinner in the cab ride");
-    let mut evening = crate::moment::evening(now);
+    let mut evening = crate::replay::opening("evening", now);
     assert!(evening.apply(&dinner, now));
 }
 
