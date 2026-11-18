@@ -34,7 +34,7 @@ Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA,
 | D6 Screens and motion (done) | Screens look like the videos: depth, task light, countdown bars and rings, blur-and-refocus transitions, watch and TV layouts, the Gate releasing at a natural break |
 | D7 App connections (done) | Weather, route ETA and recipe data come from the real services; ride and groceries from mocks, each described by an app description |
 | D8 Actions with confirmation | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
-| D9 Cab ride and evening-at-home scenes | Both scenes play across the phone and a second device from a scripted timeline, matching the videos moment by moment |
+| D9 Context replay and scene checks | Nothing about the screens is scripted or pre-built. A replay feeds the hub only recorded inputs (time, place, messages, app data, the person's touches), and Fabric's engine decides and composes every screen live, as it does on real devices. Tests then check the engine's decisions against what the concept videos show: what leads on each device, what waits for a natural break, what breaks through. Any engine gap the checks find is fixed in the engine, never by special-casing a scene |
 | D10 AI composer (optional) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
 
 After the demo, the phases below (P0 to P9) follow, each split into mini-stages of the same size.
