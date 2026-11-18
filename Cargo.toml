@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["demo/hub", "demo/link", "demo/render", "demo/device"]
+members = ["demo/hub", "demo/link", "demo/render", "demo/device", "demo/platform-linux"]
 
 [workspace.package]
 edition = "2024"

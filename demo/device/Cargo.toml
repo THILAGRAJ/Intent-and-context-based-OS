@@ -9,3 +9,4 @@ description = "Demo Fabric device: joins the hub, draws each screen with the Rus
 [dependencies]
 fabric-link = { path = "../link" }
 fabric-render = { path = "../render" }
+fabric-platform-linux = { path = "../platform-linux" }

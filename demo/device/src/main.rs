@@ -4,14 +4,18 @@
 //! renderer, animates changes of leader (blur and refocus) and touches (a ripple from the
 //! touch point), and sends touches and typed words back to the hub.
 //!
-//! Display: the developer simulator for now (`FABRIC_SIM`, default 127.0.0.1:7880).
-//! Stage D4 adds the native display and touch backends used on real hardware.
+//! Display: `FABRIC_DISPLAY=native` draws on the device's own panel through DRM/KMS
+//! (`FABRIC_CARD`, default /dev/dri/card0) and reads touch and keys from evdev
+//! (`FABRIC_INPUT`, default /dev/input). Otherwise frames go to the developer simulator
+//! (`FABRIC_SIM`, default 127.0.0.1:7880).
 //!
 //! Settings: FABRIC_HUB (default 127.0.0.1:7879), FABRIC_KIND (phone, watch, tv, tablet, laptop).
 
+mod display;
 mod http;
 mod sim;
 
+use display::{Display, Native};
 use fabric_link::{Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
 use fabric_render::{Hit, draw, logical_size};
@@ -34,13 +38,25 @@ fn main() -> std::io::Result<()> {
         &format!("127.0.0.1:{}", fabric_link::DEFAULT_PORT),
     );
     let kind = env("FABRIC_KIND", "phone");
-    let sim = Sim::default();
-    let at = sim.serve(&env("FABRIC_SIM", "127.0.0.1:7880"))?;
-    println!("Fabric {kind}: simulator at http://{at}/, hub {hub}");
+    let mut screen: Box<dyn Display> = if env("FABRIC_DISPLAY", "sim") == "native" {
+        let card = env("FABRIC_CARD", "/dev/dri/card0");
+        let native = Native::open(
+            &card,
+            &env("FABRIC_INPUT", "/dev/input"),
+            logical_size(&kind),
+        )?;
+        println!("Fabric {kind}: drawing on {card}, hub {hub}");
+        Box::new(native)
+    } else {
+        let sim = Sim::default();
+        let at = sim.serve(&env("FABRIC_SIM", "127.0.0.1:7880"))?;
+        println!("Fabric {kind}: simulator at http://{at}/, hub {hub}");
+        Box::new(sim)
+    };
     let (tx, rx) = channel();
     let link: Link = Arc::default();
     connect_forever(hub, kind.clone(), link.clone(), tx);
-    App::new(kind).run(&sim, &link, &rx);
+    App::new(kind).run(screen.as_mut(), &link, &rx);
     Ok(())
 }
 
@@ -106,12 +122,12 @@ impl App {
         }
     }
 
-    fn run(mut self, sim: &Sim, link: &Link, rx: &Receiver<Msg>) {
+    fn run(mut self, screen: &mut dyn Display, link: &Link, rx: &Receiver<Msg>) {
         loop {
             while let Ok(m) = rx.try_recv() {
                 self.on_msg(m);
             }
-            while let Some(e) = sim.poll() {
+            while let Some(e) = screen.poll() {
                 if let Some(text) = self.on_event(e)
                     && let Some(s) = link.lock().unwrap().as_mut()
                 {
@@ -119,7 +135,7 @@ impl App {
                 }
             }
             if let Some(out) = self.next_frame(Instant::now()) {
-                sim.present(&out);
+                screen.present(&out);
             }
             thread::sleep(Duration::from_millis(33));
         }

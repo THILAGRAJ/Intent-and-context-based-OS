@@ -23,14 +23,16 @@ impl Request {
             .map(|(_, v)| v)
     }
 
-    /// A request from another web page carries that page's Origin. Only our own
-    /// page (or a non-browser client, which sends none) may send input.
-    pub fn same_origin(&self) -> bool {
-        match (&self.origin, &self.host) {
-            (None, _) => true,
-            (Some(o), Some(h)) => *o == format!("http://{h}"),
-            _ => false,
-        }
+    /// Only requests addressed to one of `hosts` count, which stops DNS rebinding (another
+    /// site pointing its own name at this address). A request from another web page carries
+    /// that page's Origin, so a present Origin must be our own page.
+    pub fn trusted(&self, hosts: &[String]) -> bool {
+        let Some(h) = self.host.as_ref().filter(|h| hosts.contains(h)) else {
+            return false;
+        };
+        self.origin
+            .as_ref()
+            .is_none_or(|o| *o == format!("http://{h}"))
     }
 }
 

@@ -7,6 +7,7 @@ The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0). Every device run
 - `link`: the Fabric link, framed messages between the hub and devices.
 - `hub`: the hub. It holds the Moment, composes a screen for every linked device, and applies inputs.
 - `render`: the Rust software renderer. It is shared by every device and draws phone, tablet, laptop, TV and round watch screens, with the embedded DejaVu Sans font.
+- `platform-linux`: the only demo crate that talks to Linux directly (ADR 0001). It provides the DRM/KMS panel (one mapped dumb buffer) and evdev touch and keys.
 - `device`: the device program. It links to the hub, draws, animates leader changes (blur and refocus) and touch ripples, and sends input back.
 
 ## Run it
@@ -18,7 +19,15 @@ FABRIC_KIND=watch FABRIC_SIM=127.0.0.1:7881 cargo run -p fabric-device
 FABRIC_KIND=tv    FABRIC_SIM=127.0.0.1:7882 cargo run -p fabric-device
 ```
 
-Open http://127.0.0.1:7880/ (and :7881, :7882). Tap an item to make it the focus, or type "read my update" and press Enter.
+Open http://127.0.0.1:7880/ (and :7881, :7882). Tap an item to make it the focus, or type "read my update" and press Enter. The simulator only answers to its own address and localhost.
+
+On a machine with a display and no desktop running (a laptop, a mini PC on a TV, later the phone image), the device draws on the panel itself:
+
+```sh
+FABRIC_DISPLAY=native FABRIC_KIND=laptop FABRIC_HUB=<hub-ip>:7879 fabric-device
+```
+
+It needs read and write access to `/dev/dri/card0` and read access to `/dev/input/event*`. These are root, or the `video` and `input` groups. The logical screen is scaled up evenly to the panel and centred.
 
 **Network safety:** the link is plaintext and unauthenticated until the Fabric handshake lands (P1). Keep the hub on 127.0.0.1 or a trusted development network. Setting `FABRIC_LINK_ADDR=0.0.0.0:7879` lets anyone on that network join. No action that moves money or sends messages will use the link before the handshake.
 
@@ -26,4 +35,5 @@ Open http://127.0.0.1:7880/ (and :7881, :7882). Tap an item to make it the focus
 
 - **D1, hub and simulated devices.**
 - **D2, Moment model and composer:** a deterministic composer that gives every device exactly one leader and places every live task. Held items are counted, not shown, and inputs change the leader along with their cause.
+- **D4, native display and touch:** a DRM/KMS panel and evdev input with no external crates. The screen is scaled to any panel, touches map back to logical pixels, and US keyboard text works. The device program builds for arm64 (the phone) in CI. The simulator is hardened against DNS rebinding.
 - **D3, device link and Rust renderer:** the Fabric link replaces the browser protocol. The renderer is Rust. Expired deadlines step aside, and a held Now-level task still breaks through. Screenshots are in [docs/demo](../docs/demo/).

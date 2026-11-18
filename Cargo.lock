@@ -14,11 +14,16 @@ name = "fabric-device"
 version = "0.1.0"
 dependencies = [
  "fabric-link",
+ "fabric-platform-linux",
  "fabric-render",
 ]
 
 [[package]]
 name = "fabric-link"
+version = "0.1.0"
+
+[[package]]
+name = "fabric-platform-linux"
 version = "0.1.0"
 
 [[package]]
