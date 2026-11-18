@@ -11,8 +11,9 @@ mkdir -p /tmp/keys
 cp /usr/share/apk/keys/"$ARCH"/*.pub /tmp/keys/
 if [ -n "${PMOS:-}" ]; then
     repos="-X https://mirror.postmarketos.org/postmarketos/$PMOS $repos"
-    wget -q -O /tmp/keys/build.postmarketos.org.rsa.pub \
-        https://gitlab.postmarketos.org/postmarketOS/pmbootstrap/-/raw/master/pmb/data/keys/build.postmarketos.org.rsa.pub
+    # The postmarketOS signing key is committed in images/keys; apk checks every package
+    # against it, so a changed key or mirror cannot slip packages in.
+    cp /images/keys/*.pub /tmp/keys/
 fi
 # shellcheck disable=SC2086 # word splitting is wanted for the lists
 apk add -q --root "$root" --arch "$ARCH" --initdb --no-scripts --no-cache \

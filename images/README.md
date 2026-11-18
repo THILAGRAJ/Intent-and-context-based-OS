@@ -32,7 +32,11 @@ FABRIC_HUB=192.168.1.20:7879 FABRIC_WIFI_SSID=home FABRIC_WIFI_PSK=secret \
 ```
 
 `FABRIC_HUB` is the hub's address on your network (give the mini PC a fixed address in
-your router). The Wi-Fi settings end up in the image, so keep built images private.
+your router). **An image built with `FABRIC_WIFI_PSK` holds the Wi-Fi password in plain
+text** (in `/etc/fabric/device.conf`), so never share or upload a built image.
+
+The phone image also uses packages from postmarketOS; their signing key is committed in
+`images/keys/`, and apk refuses any package not signed by it.
 CI builds every target on each pull request and boots the `qemu` image to check that its
 screen joins a hub (`images/qemu-test.sh`).
 

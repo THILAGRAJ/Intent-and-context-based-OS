@@ -36,8 +36,9 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config, ConfigError> {
         let mut kv = BTreeMap::new();
         for (n, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or("").trim();
-            if line.is_empty() {
+            // Only whole lines are comments, so a Wi-Fi name or password may contain '#'.
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let (k, v) = line.split_once('=').ok_or(ConfigError::BadLine(n + 1))?;

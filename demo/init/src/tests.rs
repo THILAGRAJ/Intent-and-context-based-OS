@@ -15,7 +15,7 @@ fn defaults_make_a_phone_on_ethernet() {
 
 #[test]
 fn phone_on_wifi_runs_wifi_dhcp_and_screen() {
-    let c = Config::parse("kind = phone\nhub = 192.168.1.20:7879 # the mini PC\nwifi_ssid = Home\nwifi_psk = secret pass\nmodules = msm ath10k_snoc\n").unwrap();
+    let c = Config::parse("kind = phone\n# the mini PC\nhub = 192.168.1.20:7879\nwifi_ssid = Home\nwifi_psk = secret #pass\nmodules = msm ath10k_snoc\n").unwrap();
     assert_eq!(c.net_iface, "wlan0");
     assert_eq!(c.modules, ["msm", "ath10k_snoc"]);
     let s = c.services();
@@ -32,7 +32,7 @@ fn phone_on_wifi_runs_wifi_dhcp_and_screen() {
             .contains(&("FABRIC_DISPLAY".into(), "native".into()))
     );
     let wpa = c.wpa_conf().unwrap();
-    assert!(wpa.contains("ssid=\"Home\"") && wpa.contains("psk=\"secret pass\""));
+    assert!(wpa.contains("ssid=\"Home\"") && wpa.contains("psk=\"secret #pass\""));
 }
 
 #[test]
