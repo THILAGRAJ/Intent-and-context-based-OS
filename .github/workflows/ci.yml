@@ -18,3 +18,23 @@ jobs:
       # The phone (OnePlus 6/6T) is arm64: make sure the device program builds for it.
       - run: rustup target add aarch64-unknown-linux-gnu
       - run: cargo check -p fabric-device --target aarch64-unknown-linux-gnu
+
+  # D5: build every device image; boot the virtual TV and check it joins a hub.
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [qemu, laptop, hub, tv-pi5, oneplus6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - run: images/build.sh ${{ matrix.target }}
+      - if: matrix.target == 'qemu'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm || true
+          images/qemu-test.sh

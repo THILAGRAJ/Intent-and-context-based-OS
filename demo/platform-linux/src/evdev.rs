@@ -2,7 +2,7 @@
 //! on its own thread; touches are scaled to panel pixels and keys turned into characters.
 
 use crate::Input;
-use crate::sys::{ioctl_with, ior};
+use crate::sys::{ioctl_value, ioctl_with, ior, iow};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -14,6 +14,7 @@ const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
+const ABS_MT_SLOT: u16 = 0x2f;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
 const BTN_LEFT: u16 = 0x110;
@@ -39,6 +40,9 @@ const fn eviocgabs(axis: u16) -> u64 {
     ior::<AbsInfo>(b'E', 0x40 + axis as u8)
 }
 
+/// Take a device for Fabric alone, so keys never also reach a console or another program.
+const EVIOCGRAB: u64 = iow::<i32>(b'E', 0x90);
+
 /// Turns raw evdev events from one device into touches and characters.
 #[derive(Debug, Default)]
 pub struct Decoder {
@@ -49,6 +53,8 @@ pub struct Decoder {
     pub panel: (i32, i32),
     x: i32,
     y: i32,
+    /// The multi-touch slot that position events refer to; only the first finger counts.
+    slot: i32,
     down: bool,
     shift: bool,
 }
@@ -65,6 +71,8 @@ impl Decoder {
     /// once its position is known); a key when it is pressed.
     pub fn feed(&mut self, ty: u16, code: u16, value: i32) -> Option<Input> {
         match (ty, code) {
+            (EV_ABS, ABS_MT_SLOT) => self.slot = value,
+            (EV_ABS, ABS_MT_POSITION_X | ABS_MT_POSITION_Y) if self.slot != 0 => {}
             (EV_ABS, ABS_X | ABS_MT_POSITION_X) => self.x = value,
             (EV_ABS, ABS_Y | ABS_MT_POSITION_Y) => self.y = value,
             (EV_KEY, BTN_TOUCH | BTN_LEFT) => self.down = value == 1,
@@ -109,16 +117,22 @@ pub fn key_name(code: u16, shift: bool) -> Option<String> {
 pub fn open_all(dir: &str, panel: (i32, i32)) -> io::Result<Receiver<Input>> {
     let (tx, rx) = channel();
     let mut found = 0;
-    for entry in std::fs::read_dir(dir)?.flatten() {
+    // A screen with no touch or keys (a TV with no remote yet) still shows Fabric.
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for entry in entries {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with("event") {
             continue;
         }
         if let Ok(file) = File::open(entry.path()) {
             found += 1;
+            if let Err(e) = ioctl_value(file.as_raw_fd(), EVIOCGRAB, 1) {
+                eprintln!("fabric: could not take {}: {e}", entry.path().display());
+            }
+            // Some touch panels report only multi-touch axes.
             let dec = Decoder {
-                x_range: axis(&file, ABS_X),
-                y_range: axis(&file, ABS_Y),
+                x_range: axis(&file, ABS_X).or_else(|| axis(&file, ABS_MT_POSITION_X)),
+                y_range: axis(&file, ABS_Y).or_else(|| axis(&file, ABS_MT_POSITION_Y)),
                 panel,
                 ..Decoder::default()
             };
@@ -127,7 +141,7 @@ pub fn open_all(dir: &str, panel: (i32, i32)) -> io::Result<Receiver<Input>> {
         }
     }
     if found == 0 {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "no input devices"));
+        eprintln!("fabric: no input devices in {dir}; showing screens only");
     }
     Ok(rx)
 }
@@ -179,6 +193,7 @@ mod tests {
     fn layout_and_ioctl_match_the_kernel() {
         assert_eq!(size_of::<AbsInfo>(), 24);
         assert_eq!(eviocgabs(ABS_X), 0x8018_4540);
+        assert_eq!(EVIOCGRAB, 0x4004_4590);
         assert_eq!(parse(&raw(EV_ABS, ABS_Y, -7)), (EV_ABS, ABS_Y, -7));
     }
 
@@ -239,5 +254,29 @@ mod tests {
         assert_eq!(typed, want);
         assert_eq!(key_name(11, false).as_deref(), Some("0"));
         assert_eq!(key_name(999, false), None);
+    }
+
+    #[test]
+    fn a_second_finger_does_not_move_the_touch() {
+        let mut d = Decoder {
+            x_range: Some((0, 999)),
+            y_range: Some((0, 999)),
+            panel: (1000, 1000),
+            ..Decoder::default()
+        };
+        let mut out = vec![];
+        for (t, c, v) in [
+            (EV_ABS, ABS_MT_SLOT, 0),
+            (EV_ABS, ABS_MT_POSITION_X, 100),
+            (EV_ABS, ABS_MT_POSITION_Y, 200),
+            (EV_ABS, ABS_MT_SLOT, 1),
+            (EV_ABS, ABS_MT_POSITION_X, 900),
+            (EV_ABS, ABS_MT_POSITION_Y, 900),
+            (EV_KEY, BTN_TOUCH, 1),
+            (EV_SYN, 0, 0),
+        ] {
+            out.extend(d.feed(t, c, v));
+        }
+        assert_eq!(out, vec![Input::Touch { x: 100, y: 200 }]);
     }
 }

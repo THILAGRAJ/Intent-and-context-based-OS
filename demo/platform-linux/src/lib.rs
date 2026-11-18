@@ -8,6 +8,11 @@ pub mod evdev;
 pub mod kms;
 mod sys;
 
+/// Process-level calls an init (PID 1) needs.
+pub mod process {
+    pub use crate::sys::{mount_fs, mount_read_only, pid, reap_children, set_hostname};
+}
+
 /// A touch in panel pixels, or a key the person typed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {

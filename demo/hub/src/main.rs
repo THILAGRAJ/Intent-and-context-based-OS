@@ -52,6 +52,8 @@ fn serve(hub: &Hub, mut stream: TcpStream) -> std::io::Result<()> {
     // A frozen device must not block the hub while it holds its lock.
     sink.set_write_timeout(Some(Duration::from_secs(2)))?;
     let id = hub.join(&kind, sink);
+    // The image boot test waits for this line.
+    println!("device joined: {kind}");
     let result = loop {
         match recv(&mut stream) {
             Ok(Msg::Input { text }) => {
