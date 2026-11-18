@@ -120,6 +120,27 @@ impl Moment {
     }
 }
 
+impl Moment {
+    /// Live facts from an app connection. Returns false if the task is not in this moment.
+    pub fn apply(&mut self, u: &crate::apps::Update, now: u64) -> bool {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == u.task) else {
+            return false;
+        };
+        if let Some(title) = &u.title {
+            t.title = title.clone();
+        }
+        if !u.lines.is_empty() {
+            t.lines = u.lines.clone();
+        }
+        if let Some(secs) = u.due_in {
+            t.deadline = Some(now + secs);
+            // Keep the bar's full length from the first time a deadline was set.
+            t.window = t.window.max(secs);
+        }
+        true
+    }
+}
+
 /// The first moment of the cab ride scene (docs/design/scenes.md, scene 1), 14 minutes out.
 pub fn cab_ride(now: u64) -> Moment {
     let mut shoe = Task::new("shoe", "Feather Run 3", 0xff9a5a, 6);
@@ -162,10 +183,43 @@ pub fn cab_ride(now: u64) -> Moment {
     music.fits = vec!["watch", "phone"];
     music.keywords = vec!["music", "song"];
 
+    let mut weather = Task::new("weather", "Weather at the office", 0x7fd4ff, 1);
+    weather.lines = vec!["Checking…".into()];
+    weather.keywords = vec!["weather", "rain"];
+
     Moment {
-        tasks: vec![shoe, ride, reel, standup, arun, music],
+        tasks: vec![shoe, ride, reel, standup, arun, music, weather],
         cause: "14 min to the office".into(),
         // Choosing the shoes: Arun's question waits until that settles.
         busy_until: Some(now + 90),
+    }
+}
+
+/// Evening at home (docs/design/scenes.md, scene 3): cooking with groceries on the way.
+pub fn evening(now: u64) -> Moment {
+    let mut dinner = Task::new("dinner", "Dinner", 0xffa04d, 6);
+    dinner.lines = vec!["Finding tonight's recipe…".into()];
+    dinner.actions = vec!["Start cooking"];
+    dinner.fits = vec!["tablet", "phone", "laptop"];
+    dinner.keywords = vec!["dinner", "recipe", "cook"];
+
+    let mut groceries = Task::new("groceries", "Groceries on the way", 0x6fdc8c, 4);
+    groceries.actions = vec!["Check the list", "Unlock door"];
+    groceries.due_in(now, 12 * 60);
+    groceries.keywords = vec!["groceries", "door", "delivery"];
+
+    let mut aanya = Task::new("aanya", "Aanya: what's 3/4 + 1/8?", 0xff7ab8, 5);
+    aanya.lines = vec!["Ready to explain when this step settles".into()];
+    aanya.held = true;
+    aanya.keywords = vec!["aanya", "homework", "fraction"];
+
+    let mut cricket = Task::new("cricket", "India 212/4 · 38 overs", 0x5aa9ff, 2);
+    cricket.fits = vec!["tv", "phone"];
+    cricket.keywords = vec!["cricket", "score"];
+
+    Moment {
+        tasks: vec![dinner, groceries, aanya, cricket],
+        cause: "cooking dinner".into(),
+        busy_until: Some(now + 6 * 60),
     }
 }

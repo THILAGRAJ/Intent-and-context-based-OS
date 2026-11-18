@@ -5,6 +5,7 @@
 //! The link is plaintext and for a development network only, until the Fabric handshake
 //! lands; the hub listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
 
+mod apps;
 mod compose;
 mod gate;
 mod hub;
@@ -22,7 +23,16 @@ fn main() -> std::io::Result<()> {
     let addr = std::env::var("FABRIC_LINK_ADDR").unwrap_or(default);
     let listener = TcpListener::bind(&addr)?;
     println!("Fabric demo hub: link on {addr}");
-    let hub = Arc::new(Hub::new(moment::cab_ride(now())));
+    let scene = std::env::var("FABRIC_SCENE").unwrap_or_default();
+    let start = if scene == "evening" {
+        moment::evening(now())
+    } else {
+        moment::cab_ride(now())
+    };
+    let hub = Arc::new(Hub::new(start));
+    if std::env::var("FABRIC_OFFLINE").is_err() {
+        connect_apps(hub.clone());
+    }
     let ticker = hub.clone();
     thread::spawn(move || {
         loop {
@@ -39,6 +49,59 @@ fn main() -> std::io::Result<()> {
         });
     }
     Ok(())
+}
+
+/// Keep the Moment's tasks fed from their apps, each at its own pace. A failed request
+/// keeps the last good data.
+fn connect_apps(hub: Arc<Hub>) {
+    let place = |k: &str, d: &str| {
+        let v = std::env::var(k).unwrap_or_else(|_| d.into());
+        apps::Place::parse(&v).unwrap_or_else(|| apps::Place::parse(d).expect("default"))
+    };
+    // Defaults: the scene's ride from Indiranagar to Koramangala, Bengaluru.
+    let (from, to) = (
+        place("FABRIC_FROM", "12.97,77.64"),
+        place("FABRIC_TO", "12.93,77.62"),
+    );
+    let mut conns = vec![];
+    for c in apps::standard(from, to) {
+        match apps::describe::validate(c.description()) {
+            Ok(d) => {
+                let by = if d.ai_written {
+                    "AI-written"
+                } else {
+                    "from its maker"
+                };
+                let model = if apps::describe::model_may_see(&d) {
+                    "may"
+                } else {
+                    "may not"
+                };
+                println!(
+                    "app {} ({}; description {by}; a model {model} see it)",
+                    d.app, d.source
+                );
+                conns.push((c, d.refresh, 0u64));
+            }
+            Err(e) => eprintln!("app description refused: {e:?}"),
+        }
+    }
+    thread::spawn(move || {
+        loop {
+            let t = now();
+            for (c, every, last) in conns.iter_mut() {
+                if t < *last + *every {
+                    continue;
+                }
+                *last = t;
+                match c.update(&apps::Curl) {
+                    Ok(u) => hub.apply(&u),
+                    Err(e) => eprintln!("{}: {e}", c.description().app),
+                }
+            }
+            thread::sleep(Duration::from_secs(10));
+        }
+    });
 }
 
 /// One device's link: `Hello` first, then inputs until it disconnects.
