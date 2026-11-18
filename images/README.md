@@ -47,7 +47,7 @@ authenticated and encrypted (Noise IK over X25519 and ChaCha20-Poly1305), and th
 answers only devices on its paired list. The first build makes the hub's keyring in
 `target/keyring`; each device image is paired as it is built. **Build the hub image last**
 (or again) so it knows every device, and keep `target/keyring` private and backed up: it
-holds the keys, and losing it means re-flashing every device.
+holds the keys, and losing it means re-flashing every device. The hub image holds the hub's secret key, so never share a built hub image either. Unpairing a device (removing its line from `target/keyring/paired` and rebuilding the hub image) takes effect the next time that device connects.
 
 ## Installing
 

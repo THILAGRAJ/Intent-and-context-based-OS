@@ -1,4 +1,4 @@
-//! Fabric demo hub (stages D1 to D6).
+//! Fabric demo hub (stages D1 to D8).
 //!
 //! Devices join over the secure Fabric link (`fabric-secure`): only devices paired with this
 //! hub get through the handshake, and everything after it is encrypted. Each then sends
@@ -6,6 +6,7 @@
 //! sends inputs back. The hub's keyring is in FABRIC_KEYS (default /etc/fabric/keys; make
 //! one with `fabric-keys`). It listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
 
+mod actions;
 mod apps;
 mod compose;
 mod gate;

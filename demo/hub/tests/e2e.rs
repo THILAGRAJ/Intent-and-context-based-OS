@@ -116,6 +116,26 @@ fn asking_on_the_phone_recomposes_every_device() {
 }
 
 #[test]
+fn buying_on_the_phone_asks_there_first() {
+    let (_hub, addr, keys) = start();
+    let mut phone = join(&addr, &keys, "phone");
+    screen_where(&mut phone, |s| s.leader.id == "shoe");
+    let act = |d: &mut Device, text: &str| {
+        send(&mut d.w, &Msg::Input { text: text.into() }).unwrap();
+    };
+    act(&mut phone, "act:shoe:Buy");
+    let q = screen_where(&mut phone, |s| s.leader.id == "confirm");
+    assert_eq!(q.leader.actions, ["Confirm", "Cancel"]);
+    act(&mut phone, "act:confirm:Confirm");
+    let done = screen_where(&mut phone, |s| {
+        std::iter::once(&s.leader)
+            .chain(&s.rest)
+            .any(|i| i.title == "Ordered: Feather Run 3")
+    });
+    assert!(done.cause.contains("Ordered"), "{}", done.cause);
+}
+
+#[test]
 fn unknown_kinds_garbage_and_strangers_are_dropped() {
     let (_hub, addr, keys) = start();
     let mut d = link(&addr, &keys, "phone").unwrap();

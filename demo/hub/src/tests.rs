@@ -186,3 +186,145 @@ mod gate {
         assert!(!at_break(&m, ride_due - 1));
     }
 }
+
+mod actions {
+    use crate::actions::{ASK_SECS, CONFIRM, Decision, UNDO, UNDO_SECS, act, decide, expire};
+    use crate::apps::{catalog, describe::Effect};
+    use crate::moment::{Moment, cab_ride, evening};
+
+    const NOW: u64 = 1_000_000;
+
+    fn task<'a>(m: &'a Moment, id: &str) -> Option<&'a crate::moment::Task> {
+        m.tasks.iter().find(|t| t.id == id)
+    }
+
+    #[test]
+    fn only_actions_with_no_effect_run_without_asking() {
+        for e in [
+            Effect::Send,
+            Effect::Share,
+            Effect::Delete,
+            Effect::Money,
+            Effect::Unknown,
+        ] {
+            assert_eq!(decide(e), Decision::AskFirst, "{e:?}");
+        }
+        assert_eq!(decide(Effect::None), Decision::Run);
+    }
+
+    #[test]
+    fn buying_asks_first_on_the_phone_and_shows_the_price() {
+        let (c, mut m) = (catalog(), cab_ride(NOW));
+        assert!(act(&mut m, &c, "phone", "act:shoe:Buy", NOW));
+        let q = task(&m, CONFIRM).expect("a question");
+        assert_eq!(q.fits, ["phone"], "asked only where it was pressed");
+        assert!(
+            q.lines.iter().any(|l| l.contains("₹8,999")),
+            "the price is shown"
+        );
+        assert!(q.lines.iter().any(|l| l.contains("spends money")));
+        assert!(
+            task(&m, "shoe").unwrap().title == "Feather Run 3",
+            "nothing bought yet"
+        );
+        // The TV cannot say yes for the phone.
+        assert!(!act(&mut m, &c, "tv", "act:confirm:Confirm", NOW + 1));
+        assert!(act(&mut m, &c, "phone", "act:confirm:Confirm", NOW + 2));
+        let shoe = task(&m, "shoe").unwrap();
+        assert_eq!(shoe.title, "Ordered: Feather Run 3");
+        assert_eq!(shoe.actions, [UNDO]);
+        assert!(task(&m, CONFIRM).is_none());
+        assert_eq!(m.timeline.len(), 1);
+        assert_eq!(m.timeline[0].effect, Effect::Money);
+    }
+
+    #[test]
+    fn cancel_and_expiry_do_nothing() {
+        let (c, mut m) = (catalog(), cab_ride(NOW));
+        act(&mut m, &c, "phone", "act:arun:Yes", NOW);
+        assert!(act(&mut m, &c, "phone", "act:confirm:Cancel", NOW + 1));
+        assert!(m.timeline.is_empty() && m.pending.is_none());
+        act(&mut m, &c, "phone", "act:shoe:Buy", NOW + 2);
+        expire(&mut m, NOW + 2 + ASK_SECS + 1);
+        assert!(task(&m, CONFIRM).is_none() && m.pending.is_none());
+        assert!(!act(&mut m, &c, "phone", "act:confirm:Confirm", NOW + 100));
+        assert!(m.timeline.is_empty(), "a late yes buys nothing");
+    }
+
+    #[test]
+    fn actions_without_effect_run_at_once_and_undo_restores() {
+        let (c, mut m) = (catalog(), cab_ride(NOW));
+        assert!(act(&mut m, &c, "tv", "act:reel:Play", NOW));
+        assert!(task(&m, CONFIRM).is_none(), "playing needs no question");
+        assert_eq!(task(&m, "reel").unwrap().title, "Done: Play");
+        assert!(act(&mut m, &c, "tv", "act:reel:Undo", NOW + 10));
+        let reel = task(&m, "reel").unwrap();
+        assert_eq!(reel.title, "10K pacing");
+        assert_eq!(reel.actions, ["Play"]);
+        assert!(m.timeline[0].undone);
+        assert!(
+            !act(&mut m, &c, "tv", "act:reel:Undo", NOW + 11),
+            "undo once"
+        );
+    }
+
+    #[test]
+    fn undo_stops_after_five_minutes() {
+        let (c, mut m) = (catalog(), evening(NOW));
+        act(&mut m, &c, "tablet", "act:groceries:Unlock door", NOW);
+        act(&mut m, &c, "tablet", "act:confirm:Confirm", NOW + 1);
+        assert_eq!(
+            task(&m, "groceries").unwrap().title,
+            "Door unlocked for the rider"
+        );
+        expire(&mut m, NOW + 2 + UNDO_SECS);
+        assert!(task(&m, "groceries").unwrap().actions.is_empty());
+        assert!(!act(
+            &mut m,
+            &c,
+            "tablet",
+            "act:groceries:Undo",
+            NOW + 2 + UNDO_SECS
+        ));
+    }
+
+    #[test]
+    fn screens_cannot_invent_actions_or_tasks() {
+        let (c, mut m) = (catalog(), cab_ride(NOW));
+        assert!(!act(&mut m, &c, "phone", "act:shoe:Delete everything", NOW));
+        assert!(!act(&mut m, &c, "phone", "act:nothing:Buy", NOW));
+        assert!(
+            !act(&mut m, &c, "phone", "act:confirm:Confirm", NOW),
+            "nothing to confirm"
+        );
+        assert!(!act(&mut m, &c, "phone", "shoe:Buy", NOW));
+        assert!(m.timeline.is_empty());
+    }
+
+    #[test]
+    fn an_action_no_description_knows_asks_first() {
+        let (c, mut m) = (catalog(), cab_ride(NOW));
+        let shoe = m.tasks.iter_mut().find(|t| t.id == "shoe").unwrap();
+        shoe.actions.push("Gift it");
+        act(&mut m, &c, "phone", "act:shoe:Gift it", NOW);
+        assert_eq!(m.pending.as_ref().unwrap().effect, Effect::Unknown);
+        assert!(
+            task(&m, CONFIRM)
+                .unwrap()
+                .lines
+                .iter()
+                .any(|l| l.contains("can't tell"))
+        );
+    }
+
+    #[test]
+    fn the_composer_shows_the_question_only_where_it_was_asked() {
+        use crate::compose::{Device, compose};
+        let (c, mut m) = (catalog(), cab_ride(NOW));
+        act(&mut m, &c, "phone", "act:shoe:Buy", NOW);
+        let devs = [("phone", 1), ("tv", 2)].map(|(k, id)| Device { id, kind: k.into() });
+        let s = compose(&m, &devs, NOW + 1);
+        assert_eq!(s[0].leader, CONFIRM, "the question leads on the phone");
+        assert!(s[1].leader != CONFIRM && s[1].rest.iter().all(|p| p.task != CONFIRM));
+    }
+}

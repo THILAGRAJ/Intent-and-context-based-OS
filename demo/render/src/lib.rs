@@ -164,7 +164,7 @@ fn leader_block(
                 y,
                 w: tw,
                 h: 40,
-                input: a.clone(),
+                input: format!("act:{}:{a}", l.id),
             });
             px += tw + 8;
         }

@@ -31,6 +31,8 @@ pub struct Hub {
 }
 
 struct Inner {
+    /// Every validated app description; it decides what each action does.
+    catalog: Vec<crate::apps::describe::Description>,
     next_id: u64,
     devices: Vec<Device>,
     moment: Moment,
@@ -40,6 +42,7 @@ impl Hub {
     pub fn new(moment: Moment) -> Self {
         Hub {
             inner: Mutex::new(Inner {
+                catalog: crate::apps::catalog(),
                 next_id: 0,
                 devices: vec![],
                 moment,
@@ -71,6 +74,17 @@ impl Hub {
     /// Returns whether the input referred to a known task.
     pub fn input(&self, from: &str, text: &str) -> bool {
         let mut g = self.inner.lock().unwrap();
+        if text.starts_with("act:") {
+            let kind = KINDS
+                .iter()
+                .find(|k| **k == from)
+                .copied()
+                .unwrap_or("phone");
+            let g = &mut *g;
+            let done = crate::actions::act(&mut g.moment, &g.catalog, kind, text, now());
+            Self::refresh(g);
+            return done;
+        }
         let known = g.moment.apply_input(from, text, now());
         if !known {
             g.moment.cause = format!("you said \"{text}\" on your {from}");
@@ -92,6 +106,7 @@ impl Hub {
     pub fn tick(&self) {
         let mut g = self.inner.lock().unwrap();
         crate::gate::release(&mut g.moment, now());
+        crate::actions::expire(&mut g.moment, now());
         Self::refresh(&mut g);
     }
 

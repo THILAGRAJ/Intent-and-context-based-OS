@@ -208,3 +208,15 @@ fn updates_land_on_the_moment() {
     let mut evening = crate::moment::evening(now);
     assert!(evening.apply(&dinner, now));
 }
+
+#[test]
+fn missing_weather_code_says_weather_not_clear() {
+    struct NoCode;
+    impl Fetch for NoCode {
+        fn get(&self, _: &str) -> Result<String, String> {
+            Ok(r#"{"current":{"temperature_2m":21.0}}"#.into())
+        }
+    }
+    let u = Weather { at: TO }.update(&NoCode).unwrap();
+    assert_eq!(u.title.as_deref(), Some("Weather at the office, 21°C"));
+}

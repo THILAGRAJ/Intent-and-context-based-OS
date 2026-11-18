@@ -27,6 +27,8 @@ impl Fetch for Curl {
                 "-sfL",
                 "--proto",
                 "=https",
+                "--proto-redir",
+                "=https",
                 "--max-time",
                 "8",
                 "--max-filesize",
@@ -144,7 +146,12 @@ impl Connector for Weather {
             .get("temperature_2m")
             .and_then(Json::num)
             .ok_or("no temperature")?;
-        let code = cur.get("weather_code").and_then(Json::num).unwrap_or(-1.0);
+        // A missing or odd code says just "Weather", never a guess such as "Clear".
+        let words = cur
+            .get("weather_code")
+            .and_then(Json::num)
+            .filter(|c| *c >= 0.0 && c.fract() == 0.0)
+            .map_or("Weather", |c| weather_words(c as u32));
         let rain = (0..3)
             .filter_map(|i| {
                 j.get("hourly")?
@@ -155,11 +162,7 @@ impl Connector for Weather {
             .fold(0.0f64, f64::max);
         Ok(Update {
             task: "weather",
-            title: Some(format!(
-                "{} at the office, {}°C",
-                weather_words(code.max(0.0) as u32),
-                temp.round()
-            )),
+            title: Some(format!("{} at the office, {}°C", words, temp.round())),
             lines: vec![format!(
                 "{}% chance of rain in the next 3 hours",
                 rain.round()
@@ -333,6 +336,109 @@ impl Connector for Groceries {
             due_in: Some(m * 60),
         })
     }
+}
+
+/// Apps without live data in the demo, described so their actions can be checked.
+fn mock_apps() -> Vec<Description> {
+    let app = |app, source, fields, must_show, actions| Description {
+        app,
+        source,
+        fields,
+        importance: 3,
+        refresh: 3600,
+        must_show,
+        actions,
+        ai_written: true,
+    };
+    vec![
+        app(
+            "Shop",
+            "mock shop",
+            vec![
+                field("item", DataClass::Public),
+                field("price", DataClass::Finance),
+            ],
+            vec!["price"],
+            vec![action("Buy", "order", Effect::Money)],
+        ),
+        app(
+            "Messages",
+            "mock messages",
+            vec![field("message", DataClass::Personal)],
+            vec![],
+            vec![
+                action("Yes", "message", Effect::Send),
+                action("Suggest a time", "message", Effect::Send),
+            ],
+        ),
+        app(
+            "Videos",
+            "mock videos",
+            vec![field("video", DataClass::Public)],
+            vec![],
+            vec![action("Play", "play", Effect::None)],
+        ),
+        app(
+            "Work",
+            "mock calendar",
+            vec![field("meeting", DataClass::Work)],
+            vec![],
+            vec![action("Read my update", "show", Effect::None)],
+        ),
+        app(
+            "Music",
+            "mock music",
+            vec![field("song", DataClass::Public)],
+            vec![],
+            vec![],
+        ),
+        app(
+            "Sports",
+            "mock scores",
+            vec![field("score", DataClass::Public)],
+            vec![],
+            vec![],
+        ),
+    ]
+}
+
+/// Every app description the hub knows, validated; one that fails is left out (and its
+/// actions then count as unknown, so they always ask first).
+pub fn catalog() -> Vec<Description> {
+    let nowhere = Place { lat: 0.0, lon: 0.0 };
+    standard(nowhere, nowhere)
+        .iter()
+        .map(|c| c.description())
+        .chain(mock_apps())
+        .filter_map(|d| describe::validate(d).ok())
+        .collect()
+}
+
+/// What an app reports after it carried out an action (the demo's apps are mocks).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+pub fn carry_out(app: &str, action: &str, title: &str, lines: &[String]) -> Outcome {
+    let first = lines.first().cloned().unwrap_or_default();
+    let (title, lines) = match (app, action) {
+        ("Shop", "Buy") => (
+            format!("Ordered: {title}"),
+            vec!["Arrives Friday, 6 to 8 pm".into(), first],
+        ),
+        ("Messages", reply) => (format!("Replied \"{reply}\""), vec![title.to_string()]),
+        ("Ride", "Tip") => ("Tipped your driver ₹30".into(), vec![title.to_string()]),
+        ("Ride", "Share trip") => ("Trip shared".into(), vec![title.to_string()]),
+        ("Ride", "Call") => ("Calling your driver".into(), vec![title.to_string()]),
+        ("Groceries", "Unlock door") => (
+            "Door unlocked for the rider".into(),
+            vec![title.to_string()],
+        ),
+        _ => (format!("Done: {action}"), lines.to_vec()),
+    };
+    Outcome { title, lines }
 }
 
 /// The connectors a hub runs, with places from FABRIC_FROM and FABRIC_TO ("lat,lon").
