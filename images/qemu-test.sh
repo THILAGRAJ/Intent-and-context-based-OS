@@ -7,7 +7,7 @@ repo=$(dirname "$here")
 out="$repo/target/images/qemu"
 . "$here/targets/qemu.env"
 cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p fabric-demo-hub
-FABRIC_OFFLINE=1 FABRIC_LINK_ADDR=0.0.0.0:7879 "$repo/target/release/fabric-demo-hub" >"$out/hub.log" 2>&1 &
+FABRIC_KEYS="${FABRIC_KEYRING:-$repo/target/keyring}" FABRIC_OFFLINE=1 FABRIC_LINK_ADDR=0.0.0.0:7879 "$repo/target/release/fabric-demo-hub" >"$out/hub.log" 2>&1 &
 hub=$!
 accel=tcg
 [ -w /dev/kvm ] && accel=kvm

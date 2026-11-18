@@ -1,9 +1,10 @@
 //! Fabric demo hub (stages D1 to D6).
 //!
-//! Devices join over the Fabric link (see the `fabric-link` crate): each sends `Hello` with
-//! its kind, gets its own composed screen whenever the moment changes, and sends inputs back.
-//! The link is plaintext and for a development network only, until the Fabric handshake
-//! lands; the hub listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
+//! Devices join over the secure Fabric link (`fabric-secure`): only devices paired with this
+//! hub get through the handshake, and everything after it is encrypted. Each then sends
+//! `Hello` with its kind, gets its own composed screen whenever the moment changes, and
+//! sends inputs back. The hub's keyring is in FABRIC_KEYS (default /etc/fabric/keys; make
+//! one with `fabric-keys`). It listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
 
 mod apps;
 mod compose;
@@ -12,8 +13,10 @@ mod hub;
 mod moment;
 
 use fabric_link::{Msg, recv};
+use fabric_secure::{Keypair, accept, keyring};
 use hub::{Hub, now, valid_kind};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -21,6 +24,14 @@ use std::time::Duration;
 fn main() -> std::io::Result<()> {
     let default = format!("127.0.0.1:{}", fabric_link::DEFAULT_PORT);
     let addr = std::env::var("FABRIC_LINK_ADDR").unwrap_or(default);
+    let keys =
+        PathBuf::from(std::env::var("FABRIC_KEYS").unwrap_or_else(|_| "/etc/fabric/keys".into()));
+    let me = Arc::new(keyring::hub_key(&keys).map_err(|e| {
+        std::io::Error::other(format!(
+            "no hub key in {} ({e}); make one with `fabric-keys hub DIR`",
+            keys.display()
+        ))
+    })?);
     let listener = TcpListener::bind(&addr)?;
     println!("Fabric demo hub: link on {addr}");
     let scene = std::env::var("FABRIC_SCENE").unwrap_or_default();
@@ -41,9 +52,9 @@ fn main() -> std::io::Result<()> {
         }
     });
     for stream in listener.incoming().flatten() {
-        let hub = hub.clone();
+        let (hub, me, keys) = (hub.clone(), me.clone(), keys.clone());
         thread::spawn(move || {
-            if let Err(e) = serve(&hub, stream) {
+            if let Err(e) = serve(&hub, stream, &me, &keys) {
                 eprintln!("device link closed: {e}");
             }
         });
@@ -105,21 +116,23 @@ fn connect_apps(hub: Arc<Hub>) {
 }
 
 /// One device's link: `Hello` first, then inputs until it disconnects.
-fn serve(hub: &Hub, mut stream: TcpStream) -> std::io::Result<()> {
+fn serve(hub: &Hub, stream: TcpStream, me: &Keypair, keys: &Path) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let kind = match recv(&mut stream)? {
+    // A frozen device must not block the hub while it holds its lock.
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    // The paired list is read for every link, so a newly paired device needs no restart.
+    let paired = keyring::paired(keys)?;
+    let (mut link, sink, _) = accept(stream, me, |k| paired.iter().any(|(p, _)| p == k))?;
+    let kind = match recv(&mut link)? {
         Msg::Hello { kind, .. } if valid_kind(&kind) => kind,
         _ => return Ok(()),
     };
-    stream.set_read_timeout(None)?;
-    let sink = stream.try_clone()?;
-    // A frozen device must not block the hub while it holds its lock.
-    sink.set_write_timeout(Some(Duration::from_secs(2)))?;
+    link.stream().set_read_timeout(None)?;
     let id = hub.join(&kind, sink);
     // The image boot test waits for this line.
     println!("device joined: {kind}");
     let result = loop {
-        match recv(&mut stream) {
+        match recv(&mut link) {
             Ok(Msg::Input { text }) => {
                 let text: String = text.trim().chars().take(200).collect();
                 hub.input(&kind, &text);

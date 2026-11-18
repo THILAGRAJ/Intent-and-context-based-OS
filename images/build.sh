@@ -4,6 +4,11 @@
 #
 #   images/build.sh qemu|laptop|hub|tv-pi5|oneplus6
 #
+# Pairing: the hub's keyring lives in FABRIC_KEYRING (default target/keyring). The first
+# build makes it; each device image is paired with it under its target name (or
+# FABRIC_DEVICE_NAME). Rebuild the hub image after pairing new devices. Keep the keyring
+# safe and private: losing it means re-flashing every device.
+#
 # Optional settings, baked into the image's /etc/fabric/device.conf:
 #   FABRIC_HUB=192.168.1.20:7879   where the hub is (device images)
 #   FABRIC_WIFI_SSID=... FABRIC_WIFI_PSK=...
@@ -45,14 +50,34 @@ chmod 0755 "$out/root/init" "$out/root/usr/share/fabric/udhcpc.script"
     true
 } >"$out/root/etc/fabric/device.conf"
 
-# 3. Kernel, drivers, firmware and a few small tools, from Alpine Linux (and
+# 3. Pairing keys: the hub gets its key and the paired list; a device gets its own key and
+#    the hub's public key.
+cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p fabric-secure --bin fabric-keys
+keys_tool="$repo/target/release/fabric-keys"
+ring="${FABRIC_KEYRING:-$repo/target/keyring}"
+[ -f "$ring/hub.secret" ] || "$keys_tool" hub "$ring"
+name="${FABRIC_DEVICE_NAME:-$target}"
+mkdir -p "$out/root/etc/fabric/keys"
+if [ "$target" = hub ]; then
+    cp "$ring/hub.secret" "$ring/hub.public" "$out/root/etc/fabric/keys/"
+    touch "$ring/paired"
+    cp "$ring/paired" "$out/root/etc/fabric/keys/"
+else
+    [ -d "$ring/devices/$name" ] || "$keys_tool" pair "$ring" "$name"
+    cp "$ring/devices/$name/device.secret" "$ring/devices/$name/hub.public" \
+        "$out/root/etc/fabric/keys/"
+fi
+chmod 0700 "$out/root/etc/fabric/keys"
+chmod 0600 "$out/root/etc/fabric/keys/"*
+
+# 4. Kernel, drivers, firmware and a few small tools, from Alpine Linux (and
 #    postmarketOS for the phone), assembled inside a throwaway container.
 docker run --rm -v "$out:/out" -v "$here:/images:ro" \
     -e ARCH -e ALPINE -e KERNEL_PKG -e PACKAGES -e PMOS -e FORMAT -e CMDLINE -e DTBS \
     -e HOST_ID="$(id -u):$(id -g)" \
     "alpine:$ALPINE" sh /images/pack.sh
 
-# 4. Phones want an Android boot image; Fabric writes that itself.
+# 5. Phones want an Android boot image; Fabric writes that itself.
 if [ "$FORMAT" = android ]; then
     cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p fabric-bootimg
     for k in "$out"/kernel-*; do
