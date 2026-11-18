@@ -166,6 +166,14 @@ mod gate {
     }
 
     #[test]
+    fn words_that_match_no_task_still_count_as_activity() {
+        let mut m = cab_ride(NOW);
+        m.busy_until = None;
+        assert!(!m.apply_input("phone", "hmm, let me think", NOW + 100));
+        assert!(!at_break(&m, NOW + 100 + QUIET - 1));
+    }
+
+    #[test]
     fn a_deadline_about_to_fall_due_keeps_the_gate_shut() {
         let mut m = cab_ride(NOW);
         m.busy_until = None;

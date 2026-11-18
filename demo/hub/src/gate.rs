@@ -17,6 +17,7 @@ pub fn at_break(m: &Moment, now: u64) -> bool {
         .tasks
         .iter()
         .filter_map(|t| t.last_touch)
+        .chain(m.last_activity)
         .max()
         .is_none_or(|t| now.saturating_sub(t) >= QUIET);
     let settling = m

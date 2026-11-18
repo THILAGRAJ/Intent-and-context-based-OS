@@ -79,6 +79,14 @@ impl Hub {
         known
     }
 
+    /// Live facts from an app connection; screens are recomposed if the task is here.
+    pub fn apply(&self, u: &crate::apps::Update) {
+        let mut g = self.inner.lock().unwrap();
+        if g.moment.apply(u, now()) {
+            Self::refresh(&mut g);
+        }
+    }
+
     /// Periodic recompose: deadlines move on their own, and held tasks come in at a
     /// natural break.
     pub fn tick(&self) {

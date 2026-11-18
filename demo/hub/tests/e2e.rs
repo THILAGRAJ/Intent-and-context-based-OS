@@ -21,6 +21,7 @@ fn start() -> (Hub, String) {
     let addr = format!("127.0.0.1:{port}");
     let child = Command::new(env!("CARGO_BIN_EXE_fabric-demo-hub"))
         .env("FABRIC_LINK_ADDR", &addr)
+        .env("FABRIC_OFFLINE", "1")
         .spawn()
         .unwrap();
     let t = Instant::now();
