@@ -73,7 +73,7 @@ fn rest_items_and_actions_are_touchable_on_the_phone() {
     let mut cv = Canvas::new(390, 780);
     let hits = draw(&mut cv, "phone", &screen(), "");
     assert!(hits.iter().any(|h| h.input == "touch:ride"));
-    assert!(hits.iter().any(|h| h.input == "Buy"));
+    assert!(hits.iter().any(|h| h.input == "act:shoe:Buy"));
     let reel = hits.iter().find(|h| h.input == "touch:reel").unwrap();
     assert!(reel.contains(reel.x + 1, reel.y + 1));
 }

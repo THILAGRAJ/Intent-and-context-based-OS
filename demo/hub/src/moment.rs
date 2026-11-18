@@ -25,6 +25,8 @@ pub struct Task {
     pub last_touch: Option<u64>,
     /// Words that let a spoken or typed input refer to this task.
     pub keywords: Vec<&'static str>,
+    /// The app this task comes from; its description decides what each action does.
+    pub app: &'static str,
 }
 
 impl Task {
@@ -43,6 +45,7 @@ impl Task {
             now_level: false,
             last_touch: None,
             keywords: vec![],
+            app: "",
         }
     }
 
@@ -88,6 +91,10 @@ pub struct Moment {
     pub busy_until: Option<u64>,
     /// When the person last touched or said anything, even words no task matched.
     pub last_activity: Option<u64>,
+    /// An action waiting for the person to confirm it (see `actions`).
+    pub pending: Option<crate::actions::Pending>,
+    /// Everything Fabric did for the person, newest last, with what undo needs.
+    pub timeline: Vec<crate::actions::Entry>,
 }
 
 impl Moment {
@@ -155,18 +162,21 @@ pub fn cab_ride(now: u64) -> Moment {
     shoe.due_in(now, 10 * 60);
     shoe.fits = vec!["phone", "laptop", "tablet"];
     shoe.keywords = vec!["shoe", "feather"];
+    shoe.app = "Shop";
 
     let mut ride = Task::new("ride", "Ride to the office", 0x5aa9ff, 5);
     ride.lines = vec!["14 min · KA 01 AB 4321 · Ravi".into(), "Fare ₹312".into()];
     ride.actions = vec!["Share trip", "Call"];
     ride.due_in(now, 14 * 60);
     ride.keywords = vec!["ride", "cab", "driver"];
+    ride.app = "Ride";
 
     let mut reel = Task::new("reel", "10K pacing", 0xffcf5a, 3);
     reel.lines = vec!["Reel paused at 0:25".into()];
     reel.actions = vec!["Play"];
     reel.fits = vec!["phone", "tablet", "tv", "laptop"];
     reel.keywords = vec!["reel", "video", "pacing"];
+    reel.app = "Videos";
 
     let mut standup = Task::new("standup", "Standup at 10:00", 0x9b7bff, 4);
     standup.lines = vec!["Your three points are ready".into()];
@@ -174,28 +184,32 @@ pub fn cab_ride(now: u64) -> Moment {
     standup.due_in(now, 23 * 60);
     standup.fits = vec!["phone", "laptop"];
     standup.keywords = vec!["update", "standup"];
+    standup.app = "Work";
 
     let mut arun = Task::new("arun", "Arun: move the review?", 0x9b7bff, 2);
     arun.lines = vec!["Suggested reply: Yes".into()];
     arun.actions = vec!["Yes", "Suggest a time"];
     arun.held = true;
     arun.keywords = vec!["arun", "review"];
+    arun.app = "Messages";
 
     let mut music = Task::new("music", "Morning run mix", 0x5affc8, 1);
     music.lines = vec!["Playing in earbuds".into()];
     music.fits = vec!["watch", "phone"];
     music.keywords = vec!["music", "song"];
+    music.app = "Music";
 
     let mut weather = Task::new("weather", "Weather at the office", 0x7fd4ff, 1);
     weather.lines = vec!["Checking…".into()];
     weather.keywords = vec!["weather", "rain"];
+    weather.app = "Weather";
 
     Moment {
         tasks: vec![shoe, ride, reel, standup, arun, music, weather],
         cause: "14 min to the office".into(),
         // Choosing the shoes: Arun's question waits until that settles.
         busy_until: Some(now + 90),
-        last_activity: None,
+        ..Moment::default()
     }
 }
 
@@ -206,25 +220,29 @@ pub fn evening(now: u64) -> Moment {
     dinner.actions = vec!["Start cooking"];
     dinner.fits = vec!["tablet", "phone", "laptop"];
     dinner.keywords = vec!["dinner", "recipe", "cook"];
+    dinner.app = "Recipes";
 
     let mut groceries = Task::new("groceries", "Groceries on the way", 0x6fdc8c, 4);
     groceries.actions = vec!["Check the list", "Unlock door"];
     groceries.due_in(now, 12 * 60);
     groceries.keywords = vec!["groceries", "door", "delivery"];
+    groceries.app = "Groceries";
 
     let mut aanya = Task::new("aanya", "Aanya: what's 3/4 + 1/8?", 0xff7ab8, 5);
     aanya.lines = vec!["Ready to explain when this step settles".into()];
     aanya.held = true;
     aanya.keywords = vec!["aanya", "homework", "fraction"];
+    aanya.app = "Messages";
 
     let mut cricket = Task::new("cricket", "India 212/4 · 38 overs", 0x5aa9ff, 2);
     cricket.fits = vec!["tv", "phone"];
     cricket.keywords = vec!["cricket", "score"];
+    cricket.app = "Sports";
 
     Moment {
         tasks: vec![dinner, groceries, aanya, cricket],
         cause: "cooking dinner".into(),
         busy_until: Some(now + 6 * 60),
-        last_activity: None,
+        ..Moment::default()
     }
 }

@@ -1,0 +1,226 @@
+//! Actions (stage D8): what happens when the person presses an action on a screen.
+//!
+//! Fixed rules, never a model, decide (ADR 0007 rule 7):
+//! - An action runs only if the task really offers it.
+//! - Its effect comes from the validated app description; an action the description does
+//!   not know counts as Unknown.
+//! - Anything with an effect other than None asks first, on the device where it was
+//!   pressed, showing the task's facts unchanged. The question expires after a minute.
+//! - Everything that runs lands in the Timeline with what it replaced, and can be undone
+//!   for five minutes.
+
+use crate::apps::{carry_out, describe::Description, describe::Effect};
+use crate::moment::{Moment, Task};
+
+pub const CONFIRM: &str = "confirm";
+pub const UNDO: &str = "Undo";
+pub const ASK_SECS: u64 = 60;
+pub const UNDO_SECS: u64 = 5 * 60;
+
+/// An action waiting for the person's yes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    pub task: &'static str,
+    pub action: String,
+    pub effect: Effect,
+    /// The device kind that asked; only it can confirm.
+    pub on: &'static str,
+    pub until: u64,
+}
+
+/// One thing Fabric did, with the task as it was before, for undo.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub at: u64,
+    pub task: &'static str,
+    pub action: String,
+    pub effect: Effect,
+    pub before: Task,
+    pub undone: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Decision {
+    Run,
+    AskFirst,
+}
+
+/// The whole rule: only an action with no effect at all runs without asking.
+pub fn decide(effect: Effect) -> Decision {
+    match effect {
+        Effect::None => Decision::Run,
+        _ => Decision::AskFirst,
+    }
+}
+
+pub fn effect_of(catalog: &[Description], app: &str, action: &str) -> Effect {
+    catalog
+        .iter()
+        .find(|d| d.app == app)
+        .and_then(|d| d.actions.iter().find(|a| a.name == action))
+        .map_or(Effect::Unknown, |a| a.effect)
+}
+
+fn why(effect: Effect) -> &'static str {
+    match effect {
+        Effect::None => "",
+        Effect::Money => "This spends money",
+        Effect::Send => "This sends a message for you",
+        Effect::Share => "This shares with someone new",
+        Effect::Delete => "This deletes something",
+        Effect::Unknown => "Fabric can't tell what this does, so it asks",
+    }
+}
+
+/// Handle `act:<task>:<action>` from the device kind `from`. Returns false if the input
+/// is not an action or refers to nothing that exists.
+pub fn act(
+    m: &mut Moment,
+    catalog: &[Description],
+    from: &'static str,
+    input: &str,
+    now: u64,
+) -> bool {
+    let Some((task, action)) = input.strip_prefix("act:").and_then(|r| r.split_once(':')) else {
+        return false;
+    };
+    m.last_activity = Some(now);
+    if task == CONFIRM {
+        return answer(m, from, action, now);
+    }
+    if action == UNDO {
+        return undo(m, task, now);
+    }
+    let Some(t) = m.tasks.iter().find(|t| t.id == task) else {
+        return false;
+    };
+    // A screen can only offer what the task offers; anything else is refused.
+    if !t.actions.contains(&action) {
+        return false;
+    }
+    let (id, effect) = (t.id, effect_of(catalog, t.app, action));
+    match decide(effect) {
+        Decision::Run => run(m, id, action, effect, now),
+        Decision::AskFirst => ask(m, id, action, effect, from, now),
+    }
+    true
+}
+
+fn ask(
+    m: &mut Moment,
+    task: &'static str,
+    action: &str,
+    effect: Effect,
+    from: &'static str,
+    now: u64,
+) {
+    let t = m
+        .tasks
+        .iter()
+        .find(|t| t.id == task)
+        .expect("checked")
+        .clone();
+    m.tasks.retain(|t| t.id != CONFIRM);
+    let mut q = Task::new(CONFIRM, &format!("{action}: {}?", t.title), t.light, 9);
+    // The facts exactly as the app gave them (prices and recipients are must-show).
+    q.lines = t.lines.clone();
+    q.lines.push(why(effect).into());
+    q.actions = vec!["Confirm", "Cancel"];
+    q.fits = vec![from];
+    q.last_touch = Some(now);
+    q.due_in(now, ASK_SECS);
+    m.tasks.push(q);
+    m.pending = Some(Pending {
+        task,
+        action: action.into(),
+        effect,
+        on: from,
+        until: now + ASK_SECS,
+    });
+    m.cause = format!("asking before: {} {}", action.to_lowercase(), t.title);
+}
+
+fn answer(m: &mut Moment, from: &str, answer: &str, now: u64) -> bool {
+    let Some(p) = m.pending.clone() else {
+        return false;
+    };
+    // Only the device that asked can answer, and only while the question stands.
+    if p.on != from || now > p.until {
+        return false;
+    }
+    m.pending = None;
+    m.tasks.retain(|t| t.id != CONFIRM);
+    match answer {
+        "Confirm" if m.tasks.iter().any(|t| t.id == p.task) => {
+            run(m, p.task, &p.action, p.effect, now);
+            true
+        }
+        _ => {
+            m.cause = format!("cancelled: {}", p.action.to_lowercase());
+            true
+        }
+    }
+}
+
+fn run(m: &mut Moment, task: &'static str, action: &str, effect: Effect, now: u64) {
+    let t = m.tasks.iter_mut().find(|t| t.id == task).expect("checked");
+    let before = t.clone();
+    let out = carry_out(t.app, action, &t.title, &t.lines);
+    t.title = out.title.clone();
+    t.lines = out.lines;
+    t.actions = vec![UNDO];
+    t.deadline = None;
+    t.importance = t.importance.min(2);
+    t.last_touch = Some(now);
+    m.timeline.push(Entry {
+        at: now,
+        task,
+        action: action.into(),
+        effect,
+        before,
+        undone: false,
+    });
+    m.cause = out.title;
+}
+
+fn undo(m: &mut Moment, task: &str, now: u64) -> bool {
+    let Some(e) = m
+        .timeline
+        .iter_mut()
+        .rev()
+        .find(|e| e.task == task && !e.undone && now <= e.at + UNDO_SECS)
+    else {
+        return false;
+    };
+    e.undone = true;
+    let mut before = e.before.clone();
+    before.last_touch = Some(now);
+    let action = e.action.to_lowercase();
+    let refund = if e.effect == Effect::Money {
+        ", refund on its way"
+    } else {
+        ""
+    };
+    match m.tasks.iter_mut().find(|t| t.id == task) {
+        Some(t) => *t = before,
+        None => m.tasks.push(before),
+    }
+    m.cause = format!("undone: {action}{refund}");
+    true
+}
+
+/// Time passing: an unanswered question goes away; undo stops being offered.
+pub fn expire(m: &mut Moment, now: u64) {
+    if m.pending.as_ref().is_some_and(|p| now > p.until) {
+        m.pending = None;
+        m.tasks.retain(|t| t.id != CONFIRM);
+    }
+    for e in &m.timeline {
+        if !e.undone
+            && now > e.at + UNDO_SECS
+            && let Some(t) = m.tasks.iter_mut().find(|t| t.id == e.task)
+        {
+            t.actions.retain(|a| *a != UNDO);
+        }
+    }
+}
