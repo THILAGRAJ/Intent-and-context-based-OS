@@ -84,6 +84,8 @@ pub struct Moment {
     pub tasks: Vec<Task>,
     /// What caused the latest change, shown on screen ("you touched the reel").
     pub cause: String,
+    /// The person is in a step that should not be interrupted until then (see `gate`).
+    pub busy_until: Option<u64>,
 }
 
 impl Moment {
@@ -163,5 +165,7 @@ pub fn cab_ride(now: u64) -> Moment {
     Moment {
         tasks: vec![shoe, ride, reel, standup, arun, music],
         cause: "14 min to the office".into(),
+        // Choosing the shoes: Arun's question waits until that settles.
+        busy_until: Some(now + 90),
     }
 }

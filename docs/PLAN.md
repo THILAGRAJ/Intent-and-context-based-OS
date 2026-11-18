@@ -31,7 +31,7 @@ Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA,
 | D3 Device link and Rust renderer (done) | A `fabric-device` program connects to the hub over Fabric's own link and draws each screen with a Rust software renderer; the simulator only shows its frames. Review follow-ups (Origin check, expired deadlines step aside) |
 | D4 Native display and touch (done) | The renderer draws through DRM/KMS and reads touch through evdev on any Linux machine with a display, so it is ready for the phone |
 | D5 Device images (done, first real-phone boot pending) | Build recipes for the phone, laptop and TV images (one shared Linux base) that boot straight into Fabric and join the hub; watch firmware follows after D9 |
-| D6 Screens and motion | Screens look like the videos: depth, task light, countdown bars and rings, blur-and-refocus transitions, watch and TV layouts, the Gate releasing at a natural break |
+| D6 Screens and motion (done) | Screens look like the videos: depth, task light, countdown bars and rings, blur-and-refocus transitions, watch and TV layouts, the Gate releasing at a natural break |
 | D7 App connections | Weather, route ETA and recipe data come from the real services; ride and groceries from mocks, each described by an app description |
 | D8 Actions with confirmation | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
 | D9 Cab ride and evening-at-home scenes | Both scenes play across the phone and a second device from a scripted timeline, matching the videos moment by moment |

@@ -54,7 +54,49 @@ pub fn draw(cv: &mut Canvas, kind: &str, s: &Screen, typed: &str) -> Vec<Hit> {
     match kind {
         "watch" => watch(cv, s),
         "tv" => tv(cv, s),
+        "laptop" => wide(cv, s, typed),
         _ => handheld(cv, s, typed),
+    }
+}
+
+/// The leader sits forward on a frosted pane lit by its own task light; returns the y
+/// below it. The block is laid out once on an empty canvas to measure it.
+#[allow(clippy::too_many_arguments)]
+fn leader_pane(
+    cv: &mut Canvas,
+    l: &Item,
+    x: i32,
+    y: i32,
+    w: i32,
+    title: Size,
+    hits: &mut Vec<Hit>,
+) -> i32 {
+    let pad = 18;
+    let bottom = leader_block(&mut Canvas::new(0, 0), l, x, y, w, title, &mut vec![]);
+    let (px, py, pw, ph) = (x - pad, y - pad, w + 2 * pad, bottom - y + 2 * pad);
+    cv.glow(
+        (px + pw / 3) as f32,
+        (py + ph / 2) as f32,
+        pw as f32 * 0.7,
+        l.light,
+        70,
+    );
+    cv.round_rect(px, py, pw, ph, 22, FG, 16);
+    // A thin line of the task's light along the top edge, inside the rounded corners.
+    cv.round_rect(px + 22, py, pw - 44, 2, 1, l.light, 150);
+    leader_block(cv, l, x, y, w, title, hits)
+}
+
+/// Height of one pane further back (see `rest_pane`).
+fn rest_height(i: &Item) -> i32 {
+    face(rest_size(i)).line_height() + 18
+}
+
+fn rest_size(i: &Item) -> Size {
+    if i.depth <= 2 {
+        Size::Body
+    } else {
+        Size::Small
     }
 }
 
@@ -131,31 +173,35 @@ fn leader_block(
     y
 }
 
-/// One line for an item further back: dimmer and smaller the deeper it sits.
-fn rest_line(cv: &mut Canvas, i: &Item, x: i32, y: i32, w: i32, hits: &mut Vec<Hit>) -> i32 {
-    let f = face(if i.depth <= 2 {
-        Size::Body
-    } else {
-        Size::Small
-    });
+/// One pane further back: narrower, dimmer and smaller the deeper it sits, with a dot of
+/// its own task light. Items that lead on another device say where. Returns its height
+/// plus the gap below it.
+fn rest_pane(cv: &mut Canvas, i: &Item, x: i32, y: i32, w: i32, hits: &mut Vec<Hit>) -> i32 {
+    let f = face(rest_size(i));
+    let inset = i32::from(i.depth.saturating_sub(1).min(4)) * 6;
+    let (x, w, h) = (x + inset, w - 2 * inset, rest_height(i));
     let alpha = 230u32.saturating_sub(i.depth as u32 * 35).max(90);
+    let elsewhere = !i.leads_on.is_empty();
+    cv.round_rect(x, y, w, h, h / 2, FG, if elsewhere { 6 } else { 12 });
+    cv.glow((x + 18) as f32, (y + h / 2) as f32, 12.0, i.light, alpha);
+    cv.round_rect(x + 15, y + h / 2 - 3, 6, 6, 3, i.light, alpha);
     let mut text = i.title.clone();
     if let Some(left) = i.deadline_in {
         text += &format!(" · {}", countdown(left));
     }
-    if !i.leads_on.is_empty() {
+    if elsewhere {
         text += &format!("  on your {}", i.leads_on);
     }
-    f.draw(cv, x, y, &f.fit(&text, w), FG, alpha);
-    let h = f.line_height() + 8;
+    let ty = y + (h - f.ascent - f.descent) / 2;
+    f.draw(cv, x + 34, ty, &f.fit(&text, w - 48), FG, alpha);
     hits.push(Hit {
         x,
-        y: y - 4,
+        y,
         w,
         h,
         input: format!("touch:{}", i.id),
     });
-    h
+    h + 8
 }
 
 fn handheld(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
@@ -164,15 +210,15 @@ fn handheld(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
     let w = cv.w - 2 * pad;
     let sf = face(Size::Small);
     sf.draw(cv, pad, pad, &sf.fit(&s.cause, w), DIM, 255);
-    leader_block(cv, &s.leader, pad, cv.h / 7, w, Size::Title, &mut hits);
+    leader_pane(cv, &s.leader, pad, cv.h / 7, w, Size::Title, &mut hits);
 
     // The rest sits above the ask bar at the bottom, nearest first from the top of that band.
     let ask_y = cv.h - pad - 44;
-    let bf = face(Size::Body);
-    let rows = s.rest.len() as i32 + i32::from(s.held > 0);
-    let mut y = ask_y - 16 - rows * (bf.line_height() + 8);
+    let band: i32 = s.rest.iter().map(|i| rest_height(i) + 8).sum::<i32>()
+        + if s.held > 0 { sf.line_height() + 8 } else { 0 };
+    let mut y = ask_y - 16 - band;
     for i in &s.rest {
-        y += rest_line(cv, i, pad, y, w, &mut hits);
+        y += rest_pane(cv, i, pad, y, w, &mut hits);
     }
     if s.held > 0 {
         sf.draw(
@@ -184,14 +230,7 @@ fn handheld(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
             200,
         );
     }
-    cv.round_rect(pad, ask_y, w, 44, 22, FG, 20);
-    let (ask, color) = if typed.is_empty() {
-        ("Ask or say something".to_string(), DIM)
-    } else {
-        (format!("{typed}|"), FG)
-    };
-    let shown = bf.fit(&ask, w - 36);
-    bf.draw(cv, pad + 18, ask_y + 11, &shown, color, 255);
+    ask_bar(cv, pad, ask_y, w, typed);
     hits
 }
 
@@ -200,7 +239,7 @@ fn tv(cv: &mut Canvas, s: &Screen) -> Vec<Hit> {
     let pad = cv.w / 20;
     let sf = face(Size::Small);
     sf.draw(cv, pad, pad, &s.cause, DIM, 255);
-    leader_block(
+    leader_pane(
         cv,
         &s.leader,
         pad,
@@ -211,9 +250,42 @@ fn tv(cv: &mut Canvas, s: &Screen) -> Vec<Hit> {
     );
     let (x, mut y) = (cv.w * 7 / 10, pad);
     for i in &s.rest {
-        y += rest_line(cv, i, x, y, cv.w - x - pad, &mut hits);
+        y += rest_pane(cv, i, x, y, cv.w - x - pad, &mut hits);
     }
     hits
+}
+
+/// Laptop: the leader on the left, everything further back in a column on the right, Ask
+/// along the bottom of the leader's side.
+fn wide(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
+    let mut hits = vec![];
+    let pad = cv.w / 22;
+    let lw = cv.w * 11 / 20;
+    let sf = face(Size::Small);
+    sf.draw(cv, pad, pad, &sf.fit(&s.cause, lw), DIM, 255);
+    leader_pane(cv, &s.leader, pad, cv.h / 5, lw, Size::Title, &mut hits);
+    let (x, mut y) = (pad + lw + pad * 2, cv.h / 5 - 18);
+    let rw = cv.w - x - pad;
+    for i in &s.rest {
+        y += rest_pane(cv, i, x, y, rw, &mut hits);
+    }
+    if s.held > 0 {
+        let note = format!("{} held until a break", s.held);
+        sf.draw(cv, x, y + 4, &note, DIM, 200);
+    }
+    ask_bar(cv, pad, cv.h - pad - 44, lw, typed);
+    hits
+}
+
+fn ask_bar(cv: &mut Canvas, x: i32, y: i32, w: i32, typed: &str) {
+    let bf = face(Size::Body);
+    cv.round_rect(x, y, w, 44, 22, FG, 20);
+    let (ask, color) = if typed.is_empty() {
+        ("Ask or say something".to_string(), DIM)
+    } else {
+        (format!("{typed}|"), FG)
+    };
+    bf.draw(cv, x + 18, y + 11, &bf.fit(&ask, w - 36), color, 255);
 }
 
 fn watch(cv: &mut Canvas, s: &Screen) -> Vec<Hit> {

@@ -79,9 +79,12 @@ impl Hub {
         known
     }
 
-    /// Periodic recompose: deadlines move on their own.
+    /// Periodic recompose: deadlines move on their own, and held tasks come in at a
+    /// natural break.
     pub fn tick(&self) {
-        Self::refresh(&mut self.inner.lock().unwrap());
+        let mut g = self.inner.lock().unwrap();
+        crate::gate::release(&mut g.moment, now());
+        Self::refresh(&mut g);
     }
 
     /// Compose for the current ensemble and send each device its screen.

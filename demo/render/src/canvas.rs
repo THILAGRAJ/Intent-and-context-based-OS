@@ -97,6 +97,20 @@ impl Canvas {
         }
     }
 
+    /// A soft round light centred at (cx, cy), fading to nothing at `radius`.
+    pub fn glow(&mut self, cx: f32, cy: f32, radius: f32, c: u32, a: u32) {
+        let (x0, x1) = ((cx - radius) as i32, (cx + radius + 1.0) as i32);
+        let (y0, y1) = ((cy - radius) as i32, (cy + radius + 1.0) as i32);
+        for yy in y0.max(0)..y1.min(self.h) {
+            for xx in x0.max(0)..x1.min(self.w) {
+                let d = ((xx as f32 - cx).powi(2) + (yy as f32 - cy).powi(2)).sqrt() / radius;
+                if d < 1.0 {
+                    self.blend(xx, yy, c, ((1.0 - d).powi(2) * a as f32) as u32);
+                }
+            }
+        }
+    }
+
     /// Dark base with a soft glow of the task's light from the upper left.
     pub fn backdrop(&mut self, light: u32) {
         let base = 0x07080c;

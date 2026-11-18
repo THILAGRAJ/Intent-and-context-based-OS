@@ -148,3 +148,54 @@ mod fit {
         assert_eq!(rows[5].1, vec![0; 4], "bar below");
     }
 }
+
+#[test]
+fn countdowns_keep_running_between_hub_updates() {
+    let mut app = App::new("phone".into());
+    let Msg::Screen(mut s) = screen("shoe") else {
+        unreachable!()
+    };
+    s.leader.deadline_in = Some(90);
+    s.leader.window = 600;
+    app.on_msg(Msg::Screen(s.clone()));
+    let t0 = app.received;
+    let first = app.next_frame(t0).unwrap();
+    assert!(
+        app.next_frame(t0).is_none(),
+        "nothing new within the second"
+    );
+    let later = app.next_frame(t0 + Duration::from_millis(1500)).unwrap();
+    assert_ne!(first, later, "one second later the countdown moved");
+    assert_eq!(aged(&s, 30).leader.deadline_in, Some(60));
+    assert_eq!(aged(&s, 300).leader.deadline_in, Some(0), "stops at zero");
+}
+
+#[test]
+fn screens_without_deadlines_stay_idle() {
+    let mut app = App::new("phone".into());
+    app.on_msg(screen("shoe"));
+    let t0 = app.received;
+    app.next_frame(t0);
+    assert!(app.next_frame(t0 + Duration::from_secs(5)).is_none());
+}
+
+#[test]
+fn items_moving_behind_the_leader_cross_fade() {
+    let mut app = App::new("phone".into());
+    app.on_msg(screen("shoe"));
+    let Msg::Screen(mut s) = screen("shoe") else {
+        unreachable!()
+    };
+    s.held = 0;
+    s.rest.push(Item {
+        id: "arun".into(),
+        title: "Arun: move the review?".into(),
+        depth: 2,
+        ..Item::default()
+    });
+    app.on_msg(Msg::Screen(s));
+    let t = app.transition.as_ref().expect("a cross-fade");
+    assert_eq!(t.length, SETTLE);
+    let start = t.start;
+    assert_eq!(app.next_frame(start + SETTLE).unwrap(), app.frame);
+}
