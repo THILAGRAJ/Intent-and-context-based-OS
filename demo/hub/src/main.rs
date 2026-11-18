@@ -1,4 +1,4 @@
-//! Fabric demo hub (stages D1 to D3).
+//! Fabric demo hub (stages D1 to D6).
 //!
 //! Devices join over the Fabric link (see the `fabric-link` crate): each sends `Hello` with
 //! its kind, gets its own composed screen whenever the moment changes, and sends inputs back.
@@ -6,6 +6,7 @@
 //! lands; the hub listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
 
 mod compose;
+mod gate;
 mod hub;
 mod moment;
 

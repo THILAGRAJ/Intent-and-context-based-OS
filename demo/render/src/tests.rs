@@ -109,3 +109,42 @@ fn blur_and_fade_keep_size_and_mix() {
     a.fade_to(&b, 255);
     assert!(a.px.iter().all(|&p| p == 0));
 }
+
+#[test]
+fn deeper_items_sit_further_back() {
+    let mut cv = Canvas::new(390, 780);
+    let hits = draw(&mut cv, "phone", &screen(), "");
+    let w = |id: &str| {
+        hits.iter()
+            .find(|h| h.input == format!("touch:{id}"))
+            .unwrap()
+            .w
+    };
+    assert!(w("reel") < w("ride"), "depth 2 is narrower than depth 1");
+}
+
+#[test]
+fn laptop_puts_the_rest_beside_the_leader() {
+    let mut cv = Canvas::new(1100, 690);
+    let hits = draw(&mut cv, "laptop", &screen(), "");
+    let at = |id: &str| {
+        hits.iter()
+            .find(|h| h.input == format!("touch:{id}"))
+            .unwrap()
+            .x
+    };
+    assert!(at("ride") > 550 && at("shoe") < 200);
+}
+
+#[test]
+fn the_leader_pane_is_lit_by_its_task() {
+    let red_near_leader = |light: u32| {
+        let mut s = screen();
+        s.leader.light = light;
+        let mut cv = Canvas::new(390, 780);
+        draw(&mut cv, "phone", &s, "");
+        let (r, _, _) = canvas::rgb(cv.get(60, 200));
+        r
+    };
+    assert!(red_near_leader(0xff2020) > red_near_leader(0x2020ff));
+}

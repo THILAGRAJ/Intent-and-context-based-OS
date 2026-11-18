@@ -137,3 +137,44 @@ mod composer {
         }
     }
 }
+
+mod gate {
+    use crate::gate::{QUIET, SETTLING, at_break, release};
+    use crate::moment::cab_ride;
+
+    const NOW: u64 = 1_000_000;
+
+    #[test]
+    fn arun_waits_while_the_shoes_are_being_chosen() {
+        let mut m = cab_ride(NOW);
+        assert_eq!(release(&mut m, NOW + 30), 0, "still choosing");
+        let arun = m.tasks.iter().find(|t| t.id == "arun").unwrap();
+        assert!(arun.held);
+        assert_eq!(release(&mut m, NOW + 91), 1, "the step settled");
+        assert!(m.tasks.iter().all(|t| !t.held));
+        assert!(m.cause.contains("natural break"), "{}", m.cause);
+        assert_eq!(release(&mut m, NOW + 92), 0, "nothing left to release");
+    }
+
+    #[test]
+    fn touching_or_asking_keeps_the_gate_shut() {
+        let mut m = cab_ride(NOW);
+        m.busy_until = None;
+        m.apply_input("phone", "touch:reel", NOW + 100);
+        assert!(!at_break(&m, NOW + 100 + QUIET - 1));
+        assert!(at_break(&m, NOW + 100 + QUIET));
+    }
+
+    #[test]
+    fn a_deadline_about_to_fall_due_keeps_the_gate_shut() {
+        let mut m = cab_ride(NOW);
+        m.busy_until = None;
+        let shoe_due = NOW + 10 * 60;
+        assert!(!at_break(&m, shoe_due - SETTLING));
+        assert!(at_break(&m, shoe_due - SETTLING - 1));
+        // Once the deadline has passed it no longer holds anything back.
+        let ride_due = NOW + 14 * 60;
+        assert!(at_break(&m, shoe_due + 1));
+        assert!(!at_break(&m, ride_due - 1));
+    }
+}

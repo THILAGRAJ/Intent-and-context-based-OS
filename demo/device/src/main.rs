@@ -1,8 +1,9 @@
-//! Fabric demo device (stage D3).
+//! Fabric demo device (stages D3 to D6).
 //!
 //! Joins the hub over the Fabric link, draws every screen it receives with the shared Rust
 //! renderer, animates changes of leader (blur and refocus) and touches (a ripple from the
-//! touch point), and sends touches and typed words back to the hub.
+//! touch point), keeps countdowns running between screens from the hub, and sends touches
+//! and typed words back to the hub.
 //!
 //! Display: `FABRIC_DISPLAY=native` draws on the device's own panel through DRM/KMS
 //! (`FABRIC_CARD`, default /dev/dri/card0) and reads touch and keys from evdev
@@ -28,6 +29,8 @@ use std::time::{Duration, Instant};
 
 const TRANSITION: Duration = Duration::from_millis(420);
 const RIPPLE: Duration = Duration::from_millis(500);
+/// Items further back moving or arriving: a short cross-fade, no blur.
+const SETTLE: Duration = Duration::from_millis(240);
 
 type Link = Arc<Mutex<Option<TcpStream>>>;
 
@@ -92,6 +95,7 @@ struct Transition {
     from_blur: Canvas,
     to_blur: Canvas,
     start: Instant,
+    length: Duration,
 }
 
 pub struct App {
@@ -103,6 +107,10 @@ pub struct App {
     transition: Option<Transition>,
     ripple: Option<(i32, i32, Instant)>,
     dirty: bool,
+    /// When the current screen arrived, and how many whole seconds of countdown since
+    /// then are already drawn.
+    received: Instant,
+    drawn_secs: u32,
 }
 
 impl App {
@@ -119,6 +127,8 @@ impl App {
             transition: None,
             ripple: None,
             dirty: true,
+            received: Instant::now(),
+            drawn_secs: 0,
         }
     }
 
@@ -148,8 +158,15 @@ impl App {
             .screen
             .as_ref()
             .is_some_and(|old| old.leader.id != s.leader.id);
+        let ids = |s: &Screen| s.rest.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let rest_moved = self
+            .screen
+            .as_ref()
+            .is_some_and(|old| ids(old) != ids(&s) || old.held != s.held);
         let from = self.frame.clone();
         self.screen = Some(s);
+        self.received = Instant::now();
+        self.drawn_secs = 0;
         self.redraw();
         if new_leader {
             let (mut from_blur, mut to_blur) = (from.clone(), self.frame.clone());
@@ -160,6 +177,15 @@ impl App {
                 from_blur,
                 to_blur,
                 start: Instant::now(),
+                length: TRANSITION,
+            });
+        } else if rest_moved {
+            self.transition = Some(Transition {
+                from_blur: from.clone(),
+                to_blur: self.frame.clone(),
+                from,
+                start: Instant::now(),
+                length: SETTLE,
             });
         }
     }
@@ -198,16 +224,30 @@ impl App {
 
     fn redraw(&mut self) {
         if let Some(s) = &self.screen {
-            self.hits = draw(&mut self.frame, &self.kind, s, &self.typed);
+            let s = aged(s, self.drawn_secs);
+            self.hits = draw(&mut self.frame, &self.kind, &s, &self.typed);
             self.dirty = true;
+        }
+    }
+
+    /// Countdowns tick on the device every second; the hub only corrects them.
+    fn tick_countdowns(&mut self, now: Instant) {
+        let has_deadline = self.screen.as_ref().is_some_and(|s| {
+            s.leader.deadline_in.is_some() || s.rest.iter().any(|i| i.deadline_in.is_some())
+        });
+        let secs = now.saturating_duration_since(self.received).as_secs() as u32;
+        if has_deadline && secs != self.drawn_secs {
+            self.drawn_secs = secs;
+            self.redraw();
         }
     }
 
     /// The frame to show now, or None if nothing changed since the last one.
     pub fn next_frame(&mut self, now: Instant) -> Option<Canvas> {
+        self.tick_countdowns(now);
         let mut out = match &self.transition {
-            Some(t) if now - t.start < TRANSITION => {
-                let p = (now - t.start).as_secs_f32() / TRANSITION.as_secs_f32();
+            Some(t) if now - t.start < t.length => {
+                let p = (now - t.start).as_secs_f32() / t.length.as_secs_f32();
                 let mut f = if p < 0.5 {
                     t.from.clone()
                 } else {
@@ -250,6 +290,15 @@ impl App {
         }
         Some(out)
     }
+}
+
+/// The screen as it stands `secs` after it arrived.
+pub fn aged(s: &Screen, secs: u32) -> Screen {
+    let mut s = s.clone();
+    for i in std::iter::once(&mut s.leader).chain(s.rest.iter_mut()) {
+        i.deadline_in = i.deadline_in.map(|d| d.saturating_sub(secs));
+    }
+    s
 }
 
 #[cfg(test)]
