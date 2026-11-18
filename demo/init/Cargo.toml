@@ -1,0 +1,10 @@
+[package]
+name = "fabric-init"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Demo Fabric init: PID 1 on a device image. Mounts the basics, brings up the network and keeps Fabric running. std only."
+
+[dependencies]
+fabric-platform-linux = { path = "../platform-linux" }

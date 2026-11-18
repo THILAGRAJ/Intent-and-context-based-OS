@@ -1,0 +1,19 @@
+#!/bin/sh
+# Called by busybox udhcpc when the network address changes (see fabric-init).
+case "$1" in
+deconfig)
+    ip -4 addr flush dev "$interface"
+    ip link set "$interface" up
+    ;;
+bound | renew)
+    ip -4 addr flush dev "$interface"
+    ip -4 addr add "$ip/${mask:-24}" dev "$interface"
+    if [ -n "${router:-}" ]; then
+        ip route replace default via "${router%% *}" dev "$interface"
+    fi
+    : >/etc/resolv.conf
+    for d in ${dns:-}; do
+        echo "nameserver $d" >>/etc/resolv.conf
+    done
+    ;;
+esac

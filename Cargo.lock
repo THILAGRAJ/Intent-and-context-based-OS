@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "fabric-bootimg"
+version = "0.1.0"
+
+[[package]]
 name = "fabric-demo-hub"
 version = "0.1.0"
 dependencies = [
@@ -16,6 +20,13 @@ dependencies = [
  "fabric-link",
  "fabric-platform-linux",
  "fabric-render",
+]
+
+[[package]]
+name = "fabric-init"
+version = "0.1.0"
+dependencies = [
+ "fabric-platform-linux",
 ]
 
 [[package]]
