@@ -99,8 +99,52 @@ fn simulator_refuses_cross_origin_input() {
         out
     };
     assert!(post("Origin: http://evil.example\r\n").starts_with("HTTP/1.1 403"));
+    // DNS rebinding: Host and Origin agree, but name another site.
+    let mut s = TcpStream::connect(&at).unwrap();
+    let port = at.rsplit(':').next().unwrap();
+    write!(s, "GET /frame HTTP/1.1\r\nHost: evil.example:{port}\r\nOrigin: http://evil.example:{port}\r\n\r\n").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
     assert_eq!(sim.poll(), None);
     assert!(post(&format!("Origin: http://{at}\r\n")).starts_with("HTTP/1.1 204"));
     assert_eq!(sim.poll(), Some(Event::Touch(1, 2)));
     assert_eq!(sim::decode_key("%E2%82%B9"), "₹");
+}
+
+mod fit {
+    use crate::display::Fit;
+    use fabric_render::canvas::Canvas;
+
+    #[test]
+    fn phone_screen_fills_a_portrait_panel_centred() {
+        let f = Fit::new((390, 780), (1080, 2280));
+        assert_eq!(f.size, (1080, 2160));
+        assert_eq!(f.origin, (0, 60));
+        assert_eq!(f.to_logical(0, 0), None, "top bar");
+        assert_eq!(f.to_logical(0, 60), Some((0, 0)));
+        assert_eq!(f.to_logical(1079, 2219), Some((389, 779)));
+        assert_eq!(f.to_logical(540, 1140), Some((195, 390)));
+    }
+
+    #[test]
+    fn tv_screen_on_a_4k_panel_and_watch_on_a_square() {
+        assert_eq!(Fit::new((1280, 720), (3840, 2160)).size, (3840, 2160));
+        let w = Fit::new((240, 240), (240, 240));
+        assert_eq!((w.origin, w.size), ((0, 0), (240, 240)));
+    }
+
+    #[test]
+    fn rows_scale_pixels_and_blank_the_bars() {
+        let mut cv = Canvas::new(2, 2);
+        cv.px = vec![1, 2, 3, 4];
+        let f = Fit::new((2, 2), (4, 6));
+        let mut rows = vec![];
+        f.rows(&cv, |y, r| rows.push((y, r.to_vec())));
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].1, vec![0; 4], "bar above");
+        assert_eq!(rows[1].1, vec![1, 1, 2, 2]);
+        assert_eq!(rows[4].1, vec![3, 3, 4, 4]);
+        assert_eq!(rows[5].1, vec![0; 4], "bar below");
+    }
 }

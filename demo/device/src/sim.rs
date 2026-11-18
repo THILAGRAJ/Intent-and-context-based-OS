@@ -5,7 +5,7 @@ use crate::http::{read_request, respond};
 use fabric_render::canvas::Canvas;
 use std::collections::VecDeque;
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -30,13 +30,23 @@ struct State {
 #[derive(Clone, Default)]
 pub struct Sim {
     state: Arc<(Mutex<State>, Condvar)>,
+    /// Host names this simulator answers to: its bound address and localhost.
+    hosts: Arc<OnceLock<Vec<String>>>,
 }
 
 impl Sim {
     /// Start serving on `addr`; returns the address actually bound.
     pub fn serve(&self, addr: &str) -> std::io::Result<String> {
         let listener = TcpListener::bind(addr)?;
-        let bound = listener.local_addr()?.to_string();
+        let local = listener.local_addr()?;
+        let port = local.port();
+        let hosts = vec![
+            local.to_string(),
+            format!("localhost:{port}"),
+            format!("127.0.0.1:{port}"),
+        ];
+        let _ = self.hosts.set(hosts);
+        let bound = local.to_string();
         let me = self.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -70,6 +80,10 @@ impl Sim {
     fn handle(&self, stream: TcpStream) -> std::io::Result<()> {
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         let req = read_request(&stream)?;
+        if !req.trusted(self.hosts.get().map_or(&[], |h| h.as_slice())) {
+            let msg = b"unknown host or cross-origin request";
+            return respond(&stream, "403 Forbidden", "text/plain", "", msg);
+        }
         let num = |k| req.param(k).and_then(|v| v.parse::<i32>().ok());
         let push = |e| {
             self.state.0.lock().unwrap().events.push_back(e);
@@ -102,13 +116,6 @@ impl Sim {
                 drop(s);
                 respond(&stream, "200 OK", "application/octet-stream", &extra, &body)
             }
-            ("POST", _) if !req.same_origin() => respond(
-                &stream,
-                "403 Forbidden",
-                "text/plain",
-                "",
-                b"cross-origin input refused",
-            ),
             ("POST", "/touch") => match (num("x"), num("y")) {
                 (Some(x), Some(y)) => push(Event::Touch(x, y)),
                 _ => respond(&stream, "400 Bad Request", "text/plain", "", b"x and y"),

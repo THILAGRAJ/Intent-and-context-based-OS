@@ -1,0 +1,9 @@
+[package]
+name = "fabric-platform-linux"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Demo Linux platform layer: DRM/KMS display and evdev input. The only demo crate that talks to the Linux kernel directly (ADR 0001)."
+
+[dependencies]
