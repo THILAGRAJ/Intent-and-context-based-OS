@@ -86,6 +86,8 @@ pub struct Moment {
     pub cause: String,
     /// The person is in a step that should not be interrupted until then (see `gate`).
     pub busy_until: Option<u64>,
+    /// When the person last touched or said anything, even words no task matched.
+    pub last_activity: Option<u64>,
 }
 
 impl Moment {
@@ -102,6 +104,7 @@ impl Moment {
 
     /// Apply an input from a device: the referenced task becomes the person's focus.
     pub fn apply_input(&mut self, from: &str, input: &str, now: u64) -> bool {
+        self.last_activity = Some(now);
         match self.resolve(input) {
             Some(i) => {
                 let t = &mut self.tasks[i];
@@ -192,6 +195,7 @@ pub fn cab_ride(now: u64) -> Moment {
         cause: "14 min to the office".into(),
         // Choosing the shoes: Arun's question waits until that settles.
         busy_until: Some(now + 90),
+        last_activity: None,
     }
 }
 
@@ -221,5 +225,6 @@ pub fn evening(now: u64) -> Moment {
         tasks: vec![dinner, groceries, aanya, cricket],
         cause: "cooking dinner".into(),
         busy_until: Some(now + 6 * 60),
+        last_activity: None,
     }
 }
