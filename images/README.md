@@ -40,6 +40,15 @@ The phone image also uses packages from postmarketOS; their signing key is commi
 CI builds every target on each pull request and boots the `qemu` image to check that its
 screen joins a hub (`images/qemu-test.sh`).
 
+### Pairing
+
+Every device is paired with your hub before it can join: the link between them is
+authenticated and encrypted (Noise IK over X25519 and ChaCha20-Poly1305), and the hub
+answers only devices on its paired list. The first build makes the hub's keyring in
+`target/keyring`; each device image is paired as it is built. **Build the hub image last**
+(or again) so it knows every device, and keep `target/keyring` private and backed up: it
+holds the keys, and losing it means re-flashing every device.
+
 ## Installing
 
 **Warning.** These steps erase the device. Unlocking a phone's bootloader voids most
@@ -74,8 +83,8 @@ Write `fabric.img` to a microSD card the same way, put it in the Pi and connect 
 
 ## What is not done yet
 
-- The link between devices and the hub is plaintext until the Fabric handshake lands
-  (before payments in D8), so use these images on your own home network only.
+- Pairing happens when images are built; pairing a new device by showing a code on screen
+  comes later.
 - Images are not signed and there is no Secure Boot or over-the-air update yet.
 - The phone image is built in CI but has not yet run on a real OnePlus 6; the first boot on
   real hardware may need driver fixes.

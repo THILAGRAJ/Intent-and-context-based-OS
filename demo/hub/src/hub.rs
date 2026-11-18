@@ -4,7 +4,7 @@
 use crate::compose::{self, Device as Slot, compose};
 use crate::moment::Moment;
 use fabric_link::{Item, Msg, Screen, send};
-use std::net::TcpStream;
+use fabric_secure::SecureWriter;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,7 +23,7 @@ pub fn now() -> u64 {
 struct Device {
     id: u64,
     kind: String,
-    stream: TcpStream,
+    stream: SecureWriter,
 }
 
 pub struct Hub {
@@ -49,7 +49,7 @@ impl Hub {
 
     /// Add a linked device (its stream already has a write timeout), welcome it and
     /// recompose every screen.
-    pub fn join(&self, kind: &str, mut stream: TcpStream) -> u64 {
+    pub fn join(&self, kind: &str, mut stream: SecureWriter) -> u64 {
         let mut g = self.inner.lock().unwrap();
         g.next_id += 1;
         let id = g.next_id;

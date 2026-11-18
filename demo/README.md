@@ -8,15 +8,20 @@ The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0). Every device run
 - `hub`: the hub. It holds the Moment, composes a screen for every linked device, and applies inputs.
 - `render`: the Rust software renderer. It is shared by every device and draws phone, tablet, laptop, TV and round watch screens, with the embedded DejaVu Sans font.
 - `platform-linux`: the only demo crate that talks to Linux directly (ADR 0001). It provides the DRM/KMS panel (one mapped dumb buffer) and evdev touch and keys.
+- `secure`: the secure link. Pairing keys, the Noise IK handshake and encrypted records, built only on audited primitives; `fabric-keys` makes and pairs keys.
 - `device`: the device program. It links to the hub, draws, animates leader changes (blur and refocus) and touch ripples, and sends input back.
 
 ## Run it
 
 ```sh
-cargo run -p fabric-demo-hub
-FABRIC_KIND=phone FABRIC_SIM=127.0.0.1:7880 cargo run -p fabric-device
-FABRIC_KIND=watch FABRIC_SIM=127.0.0.1:7881 cargo run -p fabric-device
-FABRIC_KIND=tv    FABRIC_SIM=127.0.0.1:7882 cargo run -p fabric-device
+# Once: a hub keyring and three paired devices.
+cargo run -p fabric-secure --bin fabric-keys -- hub keys
+for d in phone watch tv; do cargo run -p fabric-secure --bin fabric-keys -- pair keys $d; done
+
+FABRIC_KEYS=keys cargo run -p fabric-demo-hub
+FABRIC_KEYS=keys/devices/phone FABRIC_KIND=phone FABRIC_SIM=127.0.0.1:7880 cargo run -p fabric-device
+FABRIC_KEYS=keys/devices/watch FABRIC_KIND=watch FABRIC_SIM=127.0.0.1:7881 cargo run -p fabric-device
+FABRIC_KEYS=keys/devices/tv    FABRIC_KIND=tv    FABRIC_SIM=127.0.0.1:7882 cargo run -p fabric-device
 ```
 
 Open http://127.0.0.1:7880/ (and :7881, :7882). Tap an item to make it the focus, or type "read my update" and press Enter. The simulator only answers to its own address and localhost.
@@ -29,7 +34,7 @@ FABRIC_DISPLAY=native FABRIC_KIND=laptop FABRIC_HUB=<hub-ip>:7879 fabric-device
 
 It needs read and write access to `/dev/dri/card0` and read access to `/dev/input/event*`. These are root, or the `video` and `input` groups. The logical screen is scaled up evenly to the panel and centred.
 
-**Network safety:** the link is plaintext and unauthenticated until the Fabric handshake lands (P1). Keep the hub on 127.0.0.1 or a trusted development network. Setting `FABRIC_LINK_ADDR=0.0.0.0:7879` lets anyone on that network join. No action that moves money or sends messages will use the link before the handshake.
+**Network safety:** every link is authenticated and encrypted (Noise IK, `Noise_IK_25519_ChaChaPoly_SHA256`). The hub answers only devices on its paired list, a device talks only to the hub whose key it was paired with, and every record is checked, so a tampered or replayed one ends the link. The handshake code is checked byte for byte against an independent Noise implementation in the tests. Keep `keys/` private.
 
 ## Done so far
 
@@ -39,4 +44,5 @@ It needs read and write access to `/dev/dri/card0` and read access to `/dev/inpu
 - **D5, device images:** `fabric-init` (PID 1: mounts, finds drivers without udev, Wi-Fi, keeps Fabric running with backoff restarts) and image recipes for the OnePlus 6/6T, laptop, hub mini PC and Raspberry Pi 5 TV box, with Fabric's own Android boot image writer. CI builds every image and boots a virtual TV that must join a hub. See [images/README.md](../images/README.md) for flashing.
 - **D6, screens and motion:** the leader sits forward on a frosted pane lit by its own task light; items further back are receding panes (narrower and dimmer with depth) with a dot of their task light; the laptop gets a wide layout. Countdown bars and rings tick every second on the device between hub updates, and items moving behind the leader cross-fade. The Gate lets held messages in at a natural break (no touch for 45 s, nothing falling due within a minute, and the current step over).
 - **D7, app connections:** the hub feeds tasks from apps, each described by an app description (FAD) that a fixed validator checks first (an action's effect can only get stricter than its capability's; unknown effects always ask). Weather comes from Open-Meteo, the ride's drive time from OSRM and tonight's recipe from TheMealDB; the ride's driver and fare and the grocery delivery are mocks. Only coarse places (about 1 km) leave the hub, over HTTPS via curl. Settings: `FABRIC_FROM` and `FABRIC_TO` ("lat,lon"), `FABRIC_SCENE=evening` for the evening-at-home moment, `FABRIC_OFFLINE=1` to stay offline.
+- **Secure link:** pairing keys (`fabric-keys`), the Noise IK handshake and encrypted records replace the plaintext link; image builds pair each device with the hub automatically.
 - **D3, device link and Rust renderer:** the Fabric link replaces the browser protocol. The renderer is Rust. Expired deadlines step aside, and a held Now-level task still breaks through. Screenshots are in [docs/demo](../docs/demo/).

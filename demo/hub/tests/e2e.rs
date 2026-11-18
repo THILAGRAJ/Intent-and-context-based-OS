@@ -1,7 +1,9 @@
-//! Starts the real hub and links two devices to it over the Fabric link.
+//! Starts the real hub and links devices to it over the secure Fabric link.
 
 use fabric_link::{Msg, Screen, recv, send};
+use fabric_secure::{SecureReader, SecureWriter, connect, keyring};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -12,7 +14,30 @@ impl Drop for Hub {
     }
 }
 
-fn start() -> (Hub, String) {
+/// A fresh hub keyring with a phone, a TV and a watch paired.
+fn new_keyring() -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "fabric-e2e-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    keyring::new_hub(&dir).unwrap();
+    for d in ["phone", "tv", "watch"] {
+        keyring::pair_device(&dir, d).unwrap();
+    }
+    dir
+}
+
+struct Device {
+    r: SecureReader,
+    w: SecureWriter,
+}
+
+fn start() -> (Hub, String, PathBuf) {
+    let keys = new_keyring();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -22,6 +47,7 @@ fn start() -> (Hub, String) {
     let child = Command::new(env!("CARGO_BIN_EXE_fabric-demo-hub"))
         .env("FABRIC_LINK_ADDR", &addr)
         .env("FABRIC_OFFLINE", "1")
+        .env("FABRIC_KEYS", &keys)
         .spawn()
         .unwrap();
     let t = Instant::now();
@@ -29,26 +55,35 @@ fn start() -> (Hub, String) {
         assert!(t.elapsed() < Duration::from_secs(5), "hub did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
-    (Hub(child), addr)
+    (Hub(child), addr, keys)
 }
 
-fn join(addr: &str, kind: &str) -> TcpStream {
-    let mut s = TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+/// Link as the paired device `name`, saying it is a `kind`.
+fn link(addr: &str, keys: &std::path::Path, name: &str) -> std::io::Result<Device> {
+    let dir = keys.join("devices").join(name);
+    let s = TcpStream::connect(addr)?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let me = keyring::device_key(&dir)?;
+    let (r, w) = connect(s, &me, &keyring::hub_public(&dir)?)?;
+    Ok(Device { r, w })
+}
+
+fn join(addr: &str, keys: &std::path::Path, kind: &str) -> Device {
+    let mut d = link(addr, keys, kind).unwrap();
     let hello = Msg::Hello {
         kind: kind.into(),
         width: 390,
         height: 780,
     };
-    send(&mut s, &hello).unwrap();
-    assert!(matches!(recv(&mut s).unwrap(), Msg::Welcome { .. }));
-    s
+    send(&mut d.w, &hello).unwrap();
+    assert!(matches!(recv(&mut d.r).unwrap(), Msg::Welcome { .. }));
+    d
 }
 
 /// Read screens until one matches.
-fn screen_where(s: &mut TcpStream, ok: impl Fn(&Screen) -> bool) -> Screen {
+fn screen_where(d: &mut Device, ok: impl Fn(&Screen) -> bool) -> Screen {
     loop {
-        if let Msg::Screen(sc) = recv(s).unwrap()
+        if let Msg::Screen(sc) = recv(&mut d.r).unwrap()
             && ok(&sc)
         {
             return sc;
@@ -58,14 +93,14 @@ fn screen_where(s: &mut TcpStream, ok: impl Fn(&Screen) -> bool) -> Screen {
 
 #[test]
 fn asking_on_the_phone_recomposes_every_device() {
-    let (_hub, addr) = start();
-    let mut phone = join(&addr, "phone");
+    let (_hub, addr, keys) = start();
+    let mut phone = join(&addr, &keys, "phone");
     screen_where(&mut phone, |s| s.leader.id == "shoe" && s.held == 1);
-    let mut tv = join(&addr, "tv");
+    let mut tv = join(&addr, &keys, "tv");
     screen_where(&mut tv, |_| true);
 
     send(
-        &mut phone,
+        &mut phone.w,
         &Msg::Input {
             text: "read my update".into(),
         },
@@ -81,12 +116,11 @@ fn asking_on_the_phone_recomposes_every_device() {
 }
 
 #[test]
-fn unknown_kinds_and_garbage_are_dropped() {
-    let (_hub, addr) = start();
-    let mut s = TcpStream::connect(&addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+fn unknown_kinds_garbage_and_strangers_are_dropped() {
+    let (_hub, addr, keys) = start();
+    let mut d = link(&addr, &keys, "phone").unwrap();
     send(
-        &mut s,
+        &mut d.w,
         &Msg::Hello {
             kind: "toaster".into(),
             width: 1,
@@ -94,10 +128,15 @@ fn unknown_kinds_and_garbage_are_dropped() {
         },
     )
     .unwrap();
-    assert!(recv(&mut s).is_err(), "link closed without a welcome");
+    assert!(recv(&mut d.r).is_err(), "link closed without a welcome");
 
     let mut g = TcpStream::connect(&addr).unwrap();
     std::io::Write::write_all(&mut g, &[0, 0, 0, 3, 99, 1, 2]).unwrap();
-    // The hub keeps serving others after garbage.
-    join(&addr, "watch");
+
+    // A device paired with a different hub gets no link.
+    let other = new_keyring();
+    assert!(link(&addr, &other, "phone").is_err(), "stranger refused");
+
+    // The hub keeps serving its own devices after all that.
+    join(&addr, &keys, "watch");
 }

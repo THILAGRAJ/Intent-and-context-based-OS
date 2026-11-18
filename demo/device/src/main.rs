@@ -10,7 +10,9 @@
 //! (`FABRIC_INPUT`, default /dev/input). Otherwise frames go to the developer simulator
 //! (`FABRIC_SIM`, default 127.0.0.1:7880).
 //!
-//! Settings: FABRIC_HUB (default 127.0.0.1:7879), FABRIC_KIND (phone, watch, tv, tablet, laptop).
+//! Settings: FABRIC_HUB (default 127.0.0.1:7879), FABRIC_KIND (phone, watch, tv, tablet, laptop),
+//! FABRIC_KEYS (default /etc/fabric/keys): this device's pairing with its hub, made by
+//! `fabric-keys pair`. The link to the hub is always authenticated and encrypted.
 
 mod display;
 mod http;
@@ -20,6 +22,7 @@ use display::{Display, Native};
 use fabric_link::{Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
 use fabric_render::{Hit, draw, logical_size};
+use fabric_secure::{Keypair, SecureWriter, connect, keyring};
 use sim::{Event, Sim};
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -32,7 +35,13 @@ const RIPPLE: Duration = Duration::from_millis(500);
 /// Items further back moving or arriving: a short cross-fade, no blur.
 const SETTLE: Duration = Duration::from_millis(240);
 
-type Link = Arc<Mutex<Option<TcpStream>>>;
+type Link = Arc<Mutex<Option<SecureWriter>>>;
+
+/// This device's key and the public key of the hub it is paired with.
+struct Pairing {
+    me: Keypair,
+    hub: [u8; 32],
+}
 
 fn main() -> std::io::Result<()> {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
@@ -41,6 +50,20 @@ fn main() -> std::io::Result<()> {
         &format!("127.0.0.1:{}", fabric_link::DEFAULT_PORT),
     );
     let kind = env("FABRIC_KIND", "phone");
+    let keys = std::path::PathBuf::from(env("FABRIC_KEYS", "/etc/fabric/keys"));
+    let pairing = keyring::device_key(&keys)
+        .and_then(|me| {
+            Ok(Pairing {
+                me,
+                hub: keyring::hub_public(&keys)?,
+            })
+        })
+        .map_err(|e| {
+            std::io::Error::other(format!(
+                "not paired with a hub ({} : {e}); pair with `fabric-keys pair`",
+                keys.display()
+            ))
+        })?;
     let mut screen: Box<dyn Display> = if env("FABRIC_DISPLAY", "sim") == "native" {
         let card = env("FABRIC_CARD", "/dev/dri/card0");
         let native = Native::open(
@@ -58,26 +81,36 @@ fn main() -> std::io::Result<()> {
     };
     let (tx, rx) = channel();
     let link: Link = Arc::default();
-    connect_forever(hub, kind.clone(), link.clone(), tx);
+    connect_forever(hub, pairing, kind.clone(), link.clone(), tx);
     App::new(kind).run(screen.as_mut(), &link, &rx);
     Ok(())
 }
 
 /// Keep a link to the hub open, reconnecting when it drops; incoming messages go to `tx`.
-fn connect_forever(hub: String, kind: String, link: Link, tx: Sender<Msg>) {
+fn connect_forever(hub: String, pairing: Pairing, kind: String, link: Link, tx: Sender<Msg>) {
     thread::spawn(move || {
         loop {
-            if let Ok(mut s) = TcpStream::connect(&hub) {
-                let (w, h) = logical_size(&kind);
+            let secure = TcpStream::connect(&hub).and_then(|s| {
+                s.set_read_timeout(Some(Duration::from_secs(5)))?;
+                s.set_write_timeout(Some(Duration::from_secs(2)))?;
+                connect(s, &pairing.me, &pairing.hub)
+            });
+            match &secure {
+                Err(e) => eprintln!("fabric: no secure link to the hub at {hub}: {e}"),
+                Ok((r, _)) => {
+                    let _ = r.stream().set_read_timeout(None);
+                }
+            }
+            if let Ok((mut r, mut w)) = secure {
+                let (lw, lh) = logical_size(&kind);
                 let hello = Msg::Hello {
                     kind: kind.clone(),
-                    width: w as u16,
-                    height: h as u16,
+                    width: lw as u16,
+                    height: lh as u16,
                 };
-                if send(&mut s, &hello).is_ok() {
-                    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
-                    *link.lock().unwrap() = s.try_clone().ok();
-                    while let Ok(m) = recv(&mut s) {
+                if send(&mut w, &hello).is_ok() {
+                    *link.lock().unwrap() = Some(w);
+                    while let Ok(m) = recv(&mut r) {
                         if tx.send(m).is_err() {
                             return;
                         }
