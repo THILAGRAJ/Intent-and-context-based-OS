@@ -45,7 +45,7 @@ adb push keys/devices/nokia /sdcard/Android/data/dev.fabric.phone/files/keys
 echo <hub-ip>:7879 > hub && adb push hub /sdcard/Android/data/dev.fabric.phone/files/hub
 ```
 
-Fabric waits until the keys are there, then links to the hub and shows its screens full screen; Android's back button leaves it.
+Fabric moves the keys into its private folder (deleting the shared copy), then links to the hub and shows its screens full screen; Android's back button leaves it.
 
 **Network safety:** every link is authenticated and encrypted (Noise IK, `Noise_IK_25519_ChaChaPoly_SHA256`). The hub answers only devices on its paired list, a device talks only to the hub whose key it was paired with, and every record is checked, so a tampered or replayed one ends the link. The handshake code is checked byte for byte against an independent Noise implementation in the tests. Keep `keys/` private.
 

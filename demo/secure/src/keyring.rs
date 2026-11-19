@@ -104,6 +104,10 @@ pub fn pair_device(hub_dir: &Path, name: &str) -> io::Result<[u8; 32]> {
     fs::write(dir.join("hub.public"), to_hex(&hub.public))?;
     let mut list = fs::read_to_string(hub_dir.join("paired")).unwrap_or_default();
     list += &format!("{} {name}\n", to_hex(&k.public));
-    fs::write(hub_dir.join("paired"), list)?;
+    // Write the new list beside it and rename it into place, so a running hub never reads a
+    // half-written list (and drops devices that are still paired).
+    let tmp = hub_dir.join("paired.new");
+    fs::write(&tmp, list)?;
+    fs::rename(tmp, hub_dir.join("paired"))?;
     Ok(k.public)
 }

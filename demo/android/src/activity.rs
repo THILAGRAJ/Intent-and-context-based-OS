@@ -2,7 +2,7 @@
 //! queue it hands over, and run the shared device core on its own thread. Only Android's
 //! stable NDK C API is used (libandroid, liblog).
 
-use crate::{rgbx, settings};
+use crate::{adopt_keys, rgbx, settings};
 use fabric_device::{App, Display, Event, Fit, Link, Pairing, connect_forever};
 use fabric_render::{canvas::Canvas, logical_size};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -136,27 +136,37 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
     cb.on_native_window_destroyed = Some(window_destroyed);
     cb.on_input_queue_created = Some(queue_created);
     cb.on_input_queue_destroyed = Some(queue_destroyed);
-    let dir = [a.external_data_path, a.internal_data_path]
-        .into_iter()
-        .find(|p| !p.is_null())
-        // SAFETY: a non-null path from NativeActivity is a valid C string.
-        .map(|p| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
-    let Some(files) = dir.map(PathBuf::from) else {
-        log("no files folder");
+    // SAFETY: a non-null path from NativeActivity is a valid C string.
+    let path = |p: *const c_char| {
+        (!p.is_null())
+            .then(|| PathBuf::from(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()))
+    };
+    let (Some(shared), Some(private)) = (path(a.external_data_path), path(a.internal_data_path))
+    else {
+        log("no files folders");
         return;
     };
     START.call_once(|| {
-        std::thread::spawn(move || run(files));
+        std::thread::spawn(move || run(shared, private));
     });
 }
 
 /// The device core: wait for a pairing, link to the hub, show screens, send touches back.
-fn run(files: PathBuf) {
-    let (keys, hub) = settings(&files);
+fn run(shared: PathBuf, private: PathBuf) {
+    let (keys, hub) = settings(&shared, &private);
     let pairing = loop {
+        // A newly pushed pairing replaces the old one, and leaves the shared folder.
+        match adopt_keys(&shared, &private) {
+            Ok(true) => log("pairing moved into the app's private folder"),
+            Ok(false) => {}
+            Err(e) => log(&format!("could not move the pairing: {e}")),
+        }
         match Pairing::load(&keys) {
             Ok(p) => break p,
-            Err(e) => log(&format!("{e}; waiting for keys in {}", keys.display())),
+            Err(e) => log(&format!(
+                "{e}; waiting for keys in {}",
+                shared.join("keys").display()
+            )),
         }
         std::thread::sleep(Duration::from_secs(5));
     };
@@ -200,7 +210,12 @@ impl Display for Window {
         let fit = self.fit.as_ref().expect("just set");
         let mut b: Buffer = unsafe { std::mem::zeroed() };
         // SAFETY: as above; `b` is a valid out-pointer.
-        if unsafe { ANativeWindow_lock(w, &mut b, null_mut()) } != 0 || b.format != RGBX_8888 {
+        if unsafe { ANativeWindow_lock(w, &mut b, null_mut()) } != 0 {
+            return;
+        }
+        if b.format != RGBX_8888 {
+            // SAFETY: the buffer was locked just above; always hand it back.
+            unsafe { ANativeWindow_unlockAndPost(w) };
             return;
         }
         let bits = b.bits.cast::<u32>();
