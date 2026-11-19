@@ -163,6 +163,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabric-android"
+version = "0.1.0"
+dependencies = [
+ "fabric-device",
+ "fabric-link",
+ "fabric-render",
+]
+
+[[package]]
 name = "fabric-bootimg"
 version = "0.1.0"
 

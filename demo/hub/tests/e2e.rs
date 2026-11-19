@@ -36,6 +36,7 @@ struct Device {
     w: SecureWriter,
 }
 
+/// The hub playing the recorded cab ride.
 fn start() -> (Hub, String, PathBuf) {
     let keys = new_keyring();
     let port = TcpListener::bind("127.0.0.1:0")
@@ -47,6 +48,7 @@ fn start() -> (Hub, String, PathBuf) {
     let child = Command::new(env!("CARGO_BIN_EXE_fabric-demo-hub"))
         .env("FABRIC_LINK_ADDR", &addr)
         .env("FABRIC_OFFLINE", "1")
+        .env("FABRIC_SCENE", "cab-ride")
         .env("FABRIC_KEYS", &keys)
         .spawn()
         .unwrap();
@@ -159,4 +161,30 @@ fn unknown_kinds_garbage_and_strangers_are_dropped() {
 
     // The hub keeps serving its own devices after all that.
     join(&addr, &keys, "watch");
+}
+
+#[test]
+fn unpairing_closes_a_live_link() {
+    let (_hub, addr, keys) = start();
+    let mut phone = join(&addr, &keys, "phone");
+    screen_where(&mut phone, |_| true);
+    let paired = std::fs::read_to_string(keys.join("paired")).unwrap();
+    let kept: String = paired
+        .lines()
+        .filter(|l| !l.ends_with(" phone"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept, paired, "the phone was on the list");
+    std::fs::write(keys.join("paired"), kept).unwrap();
+    phone
+        .r
+        .stream()
+        .set_read_timeout(Some(Duration::from_secs(12)))
+        .unwrap();
+    let t = Instant::now();
+    while recv(&mut phone.r).is_ok() {
+        assert!(t.elapsed() < Duration::from_secs(12), "link still open");
+    }
+    // The other devices are untouched.
+    join(&addr, &keys, "tv");
 }

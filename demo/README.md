@@ -9,7 +9,8 @@ The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0). Every device run
 - `render`: the Rust software renderer. It is shared by every device and draws phone, tablet, laptop, TV and round watch screens, with the embedded DejaVu Sans font.
 - `platform-linux`: the only demo crate that talks to Linux directly (ADR 0001). It provides the DRM/KMS panel (one mapped dumb buffer) and evdev touch and keys.
 - `secure`: the secure link. Pairing keys, the Noise IK handshake and encrypted records, built only on audited primitives; `fabric-keys` makes and pairs keys.
-- `device`: the device program. It links to the hub, draws, animates leader changes (blur and refocus) and touch ripples, and sends input back.
+- `android`: the phone app for Android (the Nokia 5.4): a thin NativeActivity shell around the shared device core, with no Java or Kotlin. `build-apk.sh` builds it without Gradle.
+- `device`: the device core and program. It links to the hub, draws, animates leader changes (blur and refocus) and touch ripples, and sends input back.
 
 ## Run it
 
@@ -18,7 +19,7 @@ The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0). Every device run
 cargo run -p fabric-secure --bin fabric-keys -- hub keys
 for d in phone watch tv; do cargo run -p fabric-secure --bin fabric-keys -- pair keys $d; done
 
-FABRIC_KEYS=keys cargo run -p fabric-demo-hub
+FABRIC_KEYS=keys FABRIC_SCENE=cab-ride cargo run -p fabric-demo-hub
 FABRIC_KEYS=keys/devices/phone FABRIC_KIND=phone FABRIC_SIM=127.0.0.1:7880 cargo run -p fabric-device
 FABRIC_KEYS=keys/devices/watch FABRIC_KIND=watch FABRIC_SIM=127.0.0.1:7881 cargo run -p fabric-device
 FABRIC_KEYS=keys/devices/tv    FABRIC_KIND=tv    FABRIC_SIM=127.0.0.1:7882 cargo run -p fabric-device
@@ -34,6 +35,18 @@ FABRIC_DISPLAY=native FABRIC_KIND=laptop FABRIC_HUB=<hub-ip>:7879 fabric-device
 
 It needs read and write access to `/dev/dri/card0` and read access to `/dev/input/event*`. These are root, or the `video` and `input` groups. The logical screen is scaled up evenly to the panel and centred.
 
+On the phone (Android stays in place), build and install the app, then give it its pairing and the hub's address:
+
+```sh
+demo/android/build-apk.sh            # needs ANDROID_HOME and ANDROID_NDK_HOME; CI builds it too
+adb install -r target/android/fabric.apk   # then open Fabric once, so Android makes its folder
+cargo run -p fabric-secure --bin fabric-keys -- pair keys nokia
+adb push keys/devices/nokia /sdcard/Android/data/dev.fabric.phone/files/keys
+echo <hub-ip>:7879 > hub && adb push hub /sdcard/Android/data/dev.fabric.phone/files/hub
+```
+
+Fabric moves the keys into its private folder (deleting the shared copy), then links to the hub and shows its screens full screen; Android's back button leaves it.
+
 **Network safety:** every link is authenticated and encrypted (Noise IK, `Noise_IK_25519_ChaChaPoly_SHA256`). The hub answers only devices on its paired list, a device talks only to the hub whose key it was paired with, and every record is checked, so a tampered or replayed one ends the link. The handshake code is checked byte for byte against an independent Noise implementation in the tests. Keep `keys/` private.
 
 ## Done so far
@@ -46,5 +59,6 @@ It needs read and write access to `/dev/dri/card0` and read access to `/dev/inpu
 - **D7, app connections:** the hub feeds tasks from apps, each described by an app description (FAD) that a fixed validator checks first (an action's effect can only get stricter than its capability's; unknown effects always ask). Weather comes from Open-Meteo, the ride's drive time from OSRM and tonight's recipe from TheMealDB; the ride's driver and fare and the grocery delivery are mocks. Only coarse places (about 1 km) leave the hub, over HTTPS via curl. Settings: `FABRIC_FROM` and `FABRIC_TO` ("lat,lon"), `FABRIC_OFFLINE=1` to stay offline.
 - **Secure link:** pairing keys (`fabric-keys`), the Noise IK handshake and encrypted records replace the plaintext link; image builds pair each device with the hub automatically.
 - **D8, actions:** pressing an action sends `act:<task>:<action>`. Fixed rules decide: the task must really offer it, its effect comes from the validated app description (unknown counts as Unknown), and anything other than no effect asks first, only on the device where it was pressed, with the task's facts unchanged; the question expires after a minute. Everything that runs goes into the Timeline and can be undone for five minutes.
-- **D9, context replay:** the hub starts empty and is fed only recorded inputs from `hub/scenes/*.events` (apps announcing, updating and ending tasks, activity, touches). There are no pre-built screens: the engine composes every screen live, and tests play each whole scene second by second across several devices and check that it stays sensible (one leader per device, interruptions wait for a break, a call breaks through everywhere, nothing goes missing, same inputs give the same screens). `FABRIC_SCENE` picks the scene: `cab-ride` (default), `evening`, or `none` for live apps only. D8 follow-ups: a yes counts only for the facts it showed, only the exact device that asked can answer, and a sent message or share offers no undo.
+- **D9, context replay:** the hub starts empty and is fed only recorded inputs from `hub/scenes/*.events` (apps announcing, updating and ending tasks, activity, touches). There are no pre-built screens: the engine composes every screen live, and tests play each whole scene second by second across several devices and check that it stays sensible (one leader per device, interruptions wait for a break, a call breaks through everywhere, nothing goes missing, same inputs give the same screens). `FABRIC_SCENE` picks a scene for a demo (`cab-ride` or `evening`); by default a hub replays nothing. D8 follow-ups: a yes counts only for the facts it showed, only the exact device that asked can answer, and a sent message or share offers no undo.
 - **D3, device link and Rust renderer:** the Fabric link replaces the browser protocol. The renderer is Rust. Expired deadlines step aside, and a held Now-level task still breaks through. Screenshots are in [docs/demo](../docs/demo/).
+- **Phone app on Android (started):** the Nokia 5.4 keeps Android, so the phone runs Fabric as an app: Android's NativeActivity gives the shared Rust core a window and touches, and CI builds the APK. Typed words come next. The hub now replays a recorded scene only when `FABRIC_SCENE` asks, and a device removed from the paired list loses its live link within seconds.

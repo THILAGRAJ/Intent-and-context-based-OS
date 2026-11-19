@@ -1,0 +1,301 @@
+//! The thin shell. Android calls `ANativeActivity_onCreate`; we keep the window and input
+//! queue it hands over, and run the shared device core on its own thread. Only Android's
+//! stable NDK C API is used (libandroid, liblog).
+
+use crate::{adopt_keys, rgbx, settings};
+use fabric_device::{App, Display, Event, Fit, Link, Pairing, connect_forever};
+use fabric_render::{canvas::Canvas, logical_size};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::PathBuf;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, Once};
+use std::time::Duration;
+
+/// Android's `ANativeActivity` (android/native_activity.h), the fields we read.
+#[repr(C)]
+pub struct ANativeActivity {
+    callbacks: *mut Callbacks,
+    vm: *mut c_void,
+    env: *mut c_void,
+    clazz: *mut c_void,
+    internal_data_path: *const c_char,
+    external_data_path: *const c_char,
+    sdk_version: i32,
+    instance: *mut c_void,
+    asset_manager: *mut c_void,
+    obb_path: *const c_char,
+}
+
+type Cb = Option<extern "C" fn(*mut ANativeActivity)>;
+type PtrCb = Option<extern "C" fn(*mut ANativeActivity, *mut c_void)>;
+
+/// `ANativeActivityCallbacks`, in header order.
+#[repr(C)]
+struct Callbacks {
+    on_start: Cb,
+    on_resume: Cb,
+    on_save_instance_state: Option<extern "C" fn(*mut ANativeActivity, *mut usize) -> *mut c_void>,
+    on_pause: Cb,
+    on_stop: Cb,
+    on_destroy: Cb,
+    on_window_focus_changed: Option<extern "C" fn(*mut ANativeActivity, c_int)>,
+    on_native_window_created: PtrCb,
+    on_native_window_resized: PtrCb,
+    on_native_window_redraw_needed: PtrCb,
+    on_native_window_destroyed: PtrCb,
+    on_input_queue_created: PtrCb,
+    on_input_queue_destroyed: PtrCb,
+    on_content_rect_changed: Option<extern "C" fn(*mut ANativeActivity, *const c_void)>,
+    on_configuration_changed: Cb,
+    on_low_memory: Cb,
+}
+
+/// `ANativeWindow_Buffer`.
+#[repr(C)]
+struct Buffer {
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: *mut c_void,
+    reserved: [u32; 6],
+}
+
+const RGBX_8888: i32 = 2;
+const MOTION: i32 = 2;
+const ACTION_DOWN: i32 = 0;
+
+type InputCb = Option<extern "C" fn(c_int, c_int, *mut c_void) -> c_int>;
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_setBuffersGeometry(w: *mut c_void, wd: i32, ht: i32, format: i32) -> i32;
+    fn ANativeWindow_getWidth(w: *mut c_void) -> i32;
+    fn ANativeWindow_getHeight(w: *mut c_void) -> i32;
+    fn ANativeWindow_lock(w: *mut c_void, out: *mut Buffer, dirty: *mut c_void) -> i32;
+    fn ANativeWindow_unlockAndPost(w: *mut c_void) -> i32;
+    fn ALooper_forThread() -> *mut c_void;
+    fn AInputQueue_attachLooper(
+        q: *mut c_void,
+        looper: *mut c_void,
+        ident: c_int,
+        callback: InputCb,
+        data: *mut c_void,
+    );
+    fn AInputQueue_detachLooper(q: *mut c_void);
+    fn AInputQueue_getEvent(q: *mut c_void, out: *mut *mut c_void) -> i32;
+    fn AInputQueue_preDispatchEvent(q: *mut c_void, e: *mut c_void) -> i32;
+    fn AInputQueue_finishEvent(q: *mut c_void, e: *mut c_void, handled: c_int);
+    fn AInputEvent_getType(e: *const c_void) -> i32;
+    fn AMotionEvent_getAction(e: *const c_void) -> i32;
+    fn AMotionEvent_getX(e: *const c_void, pointer: usize) -> f32;
+    fn AMotionEvent_getY(e: *const c_void, pointer: usize) -> f32;
+}
+
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+}
+
+fn log(text: &str) {
+    let text = std::ffi::CString::new(text.replace('\0', " ")).unwrap_or_default();
+    // SAFETY: both are valid NUL-terminated strings for the duration of the call.
+    unsafe { __android_log_write(4, c"fabric".as_ptr(), text.as_ptr()) };
+}
+
+/// The window Android gave us. The lock is held while drawing, so when Android takes the
+/// window back, `window_destroyed` waits for the frame in progress to finish.
+struct Win(*mut c_void);
+// SAFETY: an ANativeWindow may be used from any thread; access is serialised by WINDOW.
+unsafe impl Send for Win {}
+static WINDOW: Mutex<Option<Win>> = Mutex::new(None);
+/// Android asked for the window to be drawn again (a new or resized window).
+static REDRAW: AtomicBool = AtomicBool::new(false);
+static TOUCHES: Mutex<Option<Sender<(i32, i32)>>> = Mutex::new(None);
+static START: Once = Once::new();
+
+/// Called by NativeActivity on the main thread, again whenever Android recreates the
+/// activity; the core starts only once and keeps its link to the hub.
+///
+/// # Safety
+/// `activity` must be the valid activity NativeActivity passes in.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ANativeActivity_onCreate(
+    activity: *mut ANativeActivity,
+    _state: *mut c_void,
+    _len: usize,
+) {
+    // SAFETY: NativeActivity passes a valid activity with a valid callbacks table.
+    let a = unsafe { &mut *activity };
+    let cb = unsafe { &mut *a.callbacks };
+    cb.on_native_window_created = Some(window_created);
+    cb.on_native_window_resized = Some(window_redraw);
+    cb.on_native_window_redraw_needed = Some(window_redraw);
+    cb.on_native_window_destroyed = Some(window_destroyed);
+    cb.on_input_queue_created = Some(queue_created);
+    cb.on_input_queue_destroyed = Some(queue_destroyed);
+    // SAFETY: a non-null path from NativeActivity is a valid C string.
+    let path = |p: *const c_char| {
+        (!p.is_null())
+            .then(|| PathBuf::from(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()))
+    };
+    let (Some(shared), Some(private)) = (path(a.external_data_path), path(a.internal_data_path))
+    else {
+        log("no files folders");
+        return;
+    };
+    START.call_once(|| {
+        std::thread::spawn(move || run(shared, private));
+    });
+}
+
+/// The device core: wait for a pairing, link to the hub, show screens, send touches back.
+fn run(shared: PathBuf, private: PathBuf) {
+    let (keys, hub) = settings(&shared, &private);
+    let pairing = loop {
+        // A newly pushed pairing replaces the old one, and leaves the shared folder.
+        match adopt_keys(&shared, &private) {
+            Ok(true) => log("pairing moved into the app's private folder"),
+            Ok(false) => {}
+            Err(e) => log(&format!("could not move the pairing: {e}")),
+        }
+        match Pairing::load(&keys) {
+            Ok(p) => break p,
+            Err(e) => log(&format!(
+                "{e}; waiting for keys in {}",
+                shared.join("keys").display()
+            )),
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    };
+    log(&format!("Fabric phone: hub {hub}"));
+    let (touch_tx, touches) = channel();
+    *TOUCHES.lock().unwrap() = Some(touch_tx);
+    let (tx, rx) = channel();
+    let link = Link::default();
+    connect_forever(hub, pairing, "phone".into(), link.clone(), tx);
+    let mut window = Window {
+        logical: logical_size("phone"),
+        fit: None,
+        touches,
+        last: None,
+    };
+    App::new("phone".into()).run(&mut window, &link, &rx);
+}
+
+struct Window {
+    logical: (i32, i32),
+    fit: Option<Fit>,
+    touches: Receiver<(i32, i32)>,
+    /// The last frame shown, drawn again when Android hands over a new window.
+    last: Option<Canvas>,
+}
+
+impl Display for Window {
+    fn present(&mut self, frame: &Canvas) {
+        self.last = Some(frame.clone());
+        let g = WINDOW.lock().unwrap();
+        let Some(Win(w)) = g.as_ref() else { return };
+        let w = *w;
+        // SAFETY: `w` stays valid while WINDOW's lock is held (see `window_destroyed`).
+        let panel = unsafe { (ANativeWindow_getWidth(w), ANativeWindow_getHeight(w)) };
+        if panel.0 <= 0 || panel.1 <= 0 {
+            return;
+        }
+        if self.fit.as_ref().map(|f| f.panel) != Some(panel) {
+            self.fit = Some(Fit::new(self.logical, panel));
+        }
+        let fit = self.fit.as_ref().expect("just set");
+        let mut b: Buffer = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; `b` is a valid out-pointer.
+        if unsafe { ANativeWindow_lock(w, &mut b, null_mut()) } != 0 {
+            return;
+        }
+        if b.format != RGBX_8888 {
+            // SAFETY: the buffer was locked just above; always hand it back.
+            unsafe { ANativeWindow_unlockAndPost(w) };
+            return;
+        }
+        let bits = b.bits.cast::<u32>();
+        fit.rows(frame, |y, row| {
+            if y >= b.height {
+                return;
+            }
+            let n = b.width.min(row.len() as i32) as usize;
+            // SAFETY: row `y` of the locked buffer holds `stride` >= `width` pixels.
+            let dst =
+                unsafe { std::slice::from_raw_parts_mut(bits.add((y * b.stride) as usize), n) };
+            for (d, s) in dst.iter_mut().zip(row) {
+                *d = rgbx(*s);
+            }
+        });
+        // SAFETY: the buffer was locked above.
+        unsafe { ANativeWindow_unlockAndPost(w) };
+    }
+
+    fn poll(&mut self) -> Option<Event> {
+        if REDRAW.swap(false, Ordering::SeqCst)
+            && let Some(f) = self.last.take()
+        {
+            self.present(&f);
+        }
+        loop {
+            let (x, y) = self.touches.try_recv().ok()?;
+            if let Some((lx, ly)) = self.fit.as_ref()?.to_logical(x, y) {
+                return Some(Event::Touch(lx, ly));
+            }
+        }
+    }
+}
+
+extern "C" fn window_created(_: *mut ANativeActivity, w: *mut c_void) {
+    // SAFETY: Android hands over a valid window. Keep its size; ask for RGBX pixels.
+    unsafe { ANativeWindow_setBuffersGeometry(w, 0, 0, RGBX_8888) };
+    *WINDOW.lock().unwrap() = Some(Win(w));
+    REDRAW.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn window_redraw(_: *mut ANativeActivity, _: *mut c_void) {
+    REDRAW.store(true, Ordering::SeqCst);
+}
+
+extern "C" fn window_destroyed(_: *mut ANativeActivity, _: *mut c_void) {
+    // Waits for a frame in progress: Android reclaims the window when this returns.
+    *WINDOW.lock().unwrap() = None;
+}
+
+extern "C" fn queue_created(_: *mut ANativeActivity, q: *mut c_void) {
+    // SAFETY: called on the activity's main thread, which has a looper; `q` is valid
+    // until `queue_destroyed`, which detaches it first.
+    unsafe { AInputQueue_attachLooper(q, ALooper_forThread(), 1, Some(input_ready), q) };
+}
+
+extern "C" fn queue_destroyed(_: *mut ANativeActivity, q: *mut c_void) {
+    // SAFETY: `q` was attached in `queue_created`.
+    unsafe { AInputQueue_detachLooper(q) };
+}
+
+/// Input is ready on the main thread. Touch-downs go to the core (in window pixels); every
+/// other event, such as the back button, is left to Android.
+extern "C" fn input_ready(_fd: c_int, _events: c_int, q: *mut c_void) -> c_int {
+    let mut e = null_mut();
+    // SAFETY: `q` is the attached queue; each event is finished exactly once.
+    while unsafe { AInputQueue_getEvent(q, &mut e) } >= 0 {
+        if unsafe { AInputQueue_preDispatchEvent(q, e) } != 0 {
+            continue;
+        }
+        let touch = unsafe {
+            AInputEvent_getType(e) == MOTION && AMotionEvent_getAction(e) & 0xff == ACTION_DOWN
+        };
+        if touch {
+            let at = unsafe { (AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0)) };
+            if let Some(tx) = TOUCHES.lock().unwrap().as_ref() {
+                let _ = tx.send((at.0 as i32, at.1 as i32));
+            }
+        }
+        unsafe { AInputQueue_finishEvent(q, e, c_int::from(touch)) };
+    }
+    1
+}
