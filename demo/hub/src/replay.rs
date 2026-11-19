@@ -95,6 +95,7 @@ fn patch(t: &mut Task, f: &BTreeMap<String, String>, now: u64) {
         match k.as_str() {
             "title" => t.title = v.clone(),
             "app" => t.app = intern(v),
+            "form" => t.form = intern(v),
             "lines" => t.lines = v.split('|').map(String::from).collect(),
             "actions" => t.actions = list(v),
             "fits" => t.fits = list(v),

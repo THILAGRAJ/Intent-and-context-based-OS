@@ -42,7 +42,13 @@ fn font_has_ascii_and_symbols() {
         font::Size::Body,
         font::Size::Title,
         font::Size::Huge,
+        font::Size::Lead,
     ] {
+        assert_eq!(
+            font::face_at(s, 3).px,
+            3 * font::face(s).px,
+            "each scale holds every size"
+        );
         let f = font::face(s);
         assert!(f.width("A") > 0 && f.width("₹★…") > 0);
         assert!(
@@ -112,8 +118,9 @@ fn blur_and_fade_keep_size_and_mix() {
 
 #[test]
 fn deeper_items_sit_further_back() {
-    let mut cv = Canvas::new(390, 780);
-    let hits = draw(&mut cv, "phone", &screen(), "");
+    // On the laptop the panes narrow with depth; the phone shows depth by size and light.
+    let mut cv = Canvas::new(1100, 690);
+    let hits = draw(&mut cv, "laptop", &screen(), "");
     let w = |id: &str| {
         hits.iter()
             .find(|h| h.input == format!("touch:{id}"))
@@ -167,4 +174,76 @@ fn setup_prompt_wraps_instead_of_cutting() {
         "the phone is narrow enough to need wrapping"
     );
     assert_eq!(parts.join(" "), long, "no words are lost");
+}
+
+/// The cab-ride moment with a form on each task, as the hub sends it.
+fn shaped() -> Screen {
+    let mut s = screen();
+    s.leader.form = "product".into();
+    s.rest[0].form = "trip".into();
+    s.rest[0].actions = vec!["Share trip".into(), "Call".into()];
+    s.rest[1].form = "media".into();
+    s.rest.push(Item {
+        id: "music".into(),
+        title: "Morning run mix".into(),
+        form: "audio".into(),
+        depth: 3,
+        ..Item::default()
+    });
+    s.rest.push(Item {
+        id: "arun".into(),
+        title: "Arun: move the review?".into(),
+        form: "message".into(),
+        actions: vec!["Yes".into()],
+        lines: vec!["Suggested reply: Yes".into()],
+        depth: 2,
+        ..Item::default()
+    });
+    s
+}
+
+#[test]
+fn phone_places_each_task_by_its_form() {
+    for scale in 1..=3 {
+        let mut cv = Canvas::new(360 * scale, 760 * scale);
+        let hits = draw_at(&mut cv, "phone", scale, &shaped(), "");
+        let at = |input: &str| {
+            hits.iter()
+                .find(|h| h.input == input)
+                .unwrap_or_else(|| panic!("{input} at scale {scale}"))
+                .clone()
+        };
+        // The trip runs along the top, with its actions as links.
+        assert!(at("touch:ride").y < at("touch:shoe").y);
+        at("act:ride:Share trip");
+        // Audio sits at the bottom, beside Ask.
+        assert!(at("touch:music").y > at("touch:reel").y);
+        assert!(at("touch:music").y > 600);
+        at(ASK);
+        // A message can be answered where it sits.
+        at("act:arun:Yes");
+        at("act:shoe:Buy");
+        for h in &hits {
+            assert!(
+                h.x >= 0 && h.y >= 0 && h.x + h.w <= 360 && h.y + h.h <= 760,
+                "{h:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn drawing_scales_with_the_panel() {
+    // The same screen at 3x has the same layout, drawn with three times the pixels.
+    let mut one = Canvas::new(360, 760);
+    let mut three = Canvas::new(1080, 2280);
+    let a = draw_at(&mut one, "phone", 1, &shaped(), "");
+    let b = draw_at(&mut three, "phone", 3, &shaped(), "");
+    let ids = |h: &[Hit]| h.iter().map(|h| h.input.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&a), ids(&b));
+    let bright = |c: &Canvas| c.px.iter().filter(|&&p| p > 0xd0d0d0).count();
+    assert!(
+        bright(&three) > 5 * bright(&one),
+        "text is drawn at full density"
+    );
 }

@@ -27,6 +27,9 @@ pub struct Task {
     pub keywords: Vec<&'static str>,
     /// The app this task comes from; its description decides what each action does.
     pub app: &'static str,
+    /// The shape of the thing (trip, product, media, agenda, audio, message, info), which
+    /// the screen uses to give it a fitting place. Empty when the app does not say.
+    pub form: &'static str,
 }
 
 impl Task {
@@ -46,6 +49,7 @@ impl Task {
             last_touch: None,
             keywords: vec![],
             app: "",
+            form: "",
         }
     }
 

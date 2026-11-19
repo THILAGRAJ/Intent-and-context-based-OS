@@ -30,6 +30,10 @@ pub struct Item {
     pub depth: u8,
     /// The device kind where this item leads, if elsewhere ("" if none).
     pub leads_on: String,
+    /// What shape of thing this is, from the app's description, so a screen can give it a
+    /// fitting place: "trip", "product", "media", "agenda", "audio", "message", "info",
+    /// or "" when unknown.
+    pub form: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -94,6 +98,7 @@ impl Enc {
         self.u32(i.window);
         self.u8(i.depth);
         self.str(&i.leads_on);
+        self.str(&i.form);
     }
 }
 
@@ -143,6 +148,7 @@ impl Dec<'_> {
             window: self.u32()?,
             depth: self.u8()?,
             leads_on: self.str()?,
+            form: self.str()?,
         })
     }
 }

@@ -97,6 +97,54 @@ impl Canvas {
         }
     }
 
+    /// A straight line with round ends and soft edges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: u32, a: u32) {
+        let r = thick / 2.0;
+        let (bx0, bx1) = ((x0.min(x1) - r - 1.0) as i32, (x0.max(x1) + r + 2.0) as i32);
+        let (by0, by1) = ((y0.min(y1) - r - 1.0) as i32, (y0.max(y1) + r + 2.0) as i32);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        for yy in by0.max(0)..by1.min(self.h) {
+            for xx in bx0.max(0)..bx1.min(self.w) {
+                let (px, py) = (xx as f32 + 0.5, yy as f32 + 0.5);
+                let t = (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0);
+                let d = ((px - x0 - t * dx).powi(2) + (py - y0 - t * dy).powi(2)).sqrt();
+                let cover = (r - d + 0.5).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    self.blend(xx, yy, c, (a as f32 * cover) as u32);
+                }
+            }
+        }
+    }
+
+    /// A filled triangle with soft edges.
+    pub fn triangle(&mut self, p: [(f32, f32); 3], c: u32, a: u32) {
+        let xs = p.map(|q| q.0);
+        let ys = p.map(|q| q.1);
+        let min = |v: [f32; 3]| v[0].min(v[1]).min(v[2]);
+        let max = |v: [f32; 3]| v[0].max(v[1]).max(v[2]);
+        // Signed distance to each edge, positive inside (for either winding).
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
+        let sign = if area < 0.0 { -1.0 } else { 1.0 };
+        for yy in (min(ys) as i32).max(0)..(max(ys) as i32 + 2).min(self.h) {
+            for xx in (min(xs) as i32).max(0)..(max(xs) as i32 + 2).min(self.w) {
+                let (px, py) = (xx as f32 + 0.5, yy as f32 + 0.5);
+                let mut d = f32::MAX;
+                for i in 0..3 {
+                    let (a0, b0) = (p[i], p[(i + 1) % 3]);
+                    let (ex, ey) = (b0.0 - a0.0, b0.1 - a0.1);
+                    let n = (ex * ex + ey * ey).sqrt().max(1e-6);
+                    d = d.min(sign * (ex * (py - a0.1) - ey * (px - a0.0)) / n);
+                }
+                let cover = (d + 0.5).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    self.blend(xx, yy, c, (a as f32 * cover) as u32);
+                }
+            }
+        }
+    }
+
     /// A soft round light centred at (cx, cy), fading to nothing at `radius`.
     pub fn glow(&mut self, cx: f32, cy: f32, radius: f32, c: u32, a: u32) {
         let (x0, x1) = ((cx - radius) as i32, (cx + radius + 1.0) as i32);
