@@ -43,6 +43,8 @@ until grep -q "device joined: phone" "$work/hub.log"; do
     # Typed keys can get lost on a busy emulator: a person would just try again.
     if [ "$i" = 15 ] && ! grep -q "device paired: phone" "$work/hub.log"; then
         echo "not paired yet; typing a new code"
+        # Clear anything left in the field from the first try.
+        adb shell input keyevent $(printf '67 %.0s' $(seq 30))
         pair
     fi
     if [ "$i" = 30 ] && ! grep -q "device paired: phone" "$work/hub.log"; then
