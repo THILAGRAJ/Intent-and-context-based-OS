@@ -13,6 +13,9 @@ pub trait Display {
     fn poll(&mut self) -> Option<Event>;
     /// Show or hide an on-screen keyboard, where the device has one.
     fn keyboard(&mut self, _show: bool) {}
+    /// The tappable places on the frame just shown (logical pixels). Only test tooling uses
+    /// them, to touch the screen the way a person would.
+    fn targets(&mut self, _hits: &[fabric_render::Hit]) {}
 }
 
 impl Display for crate::sim::Sim {
@@ -60,6 +63,14 @@ impl Fit {
             dx * self.logical.0 / self.size.0,
             dy * self.logical.1 / self.size.1,
         ))
+    }
+
+    /// The panel pixel at the centre of a logical pixel.
+    pub fn to_panel(&self, x: i32, y: i32) -> (i32, i32) {
+        (
+            self.origin.0 + (2 * x + 1) * self.size.0 / (2 * self.logical.0),
+            self.origin.1 + (2 * y + 1) * self.size.1 / (2 * self.logical.1),
+        )
     }
 
     /// Scale `frame` to the panel one row at a time (nearest pixel), passing each row on.

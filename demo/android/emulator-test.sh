@@ -1,8 +1,9 @@
 #!/bin/sh
 # Check the phone app end to end on a running Android emulator (or a phone on USB): start a
 # hub on this machine playing the recorded cab ride, install the app, pair it by typing a
-# one-time code, and wait until the hub says the phone joined. Saves a screenshot to
-# target/emulator/phone.png and a 90-second screen recording to target/emulator/phone.mp4.
+# one-time code, and wait until the hub says the phone joined. Then buys the shoes, taps the
+# reel and asks for the standup update. Saves a screenshot to target/emulator/phone.png
+# and a 90-second screen recording of it all to target/emulator/phone.mp4.
 # Needs adb, and the app: FABRIC_APK, or target/android/fabric.apk (demo/android/build-apk.sh).
 # FABRIC_TEST_KEEP=1 keeps the hub running afterwards, to try the app by hand.
 set -eu
@@ -55,6 +56,30 @@ done
 echo "the phone joined the hub"
 sleep 8 # the first screens and their transition
 adb exec-out screencap -p >"$work/phone.png"
+
+# Use the app like a person, for the recording: each tap goes to where the app says that
+# thing is on screen now, so it follows whatever layout Fabric composed.
+tap() {
+    at=$(adb logcat -d -s fabric | grep " target $1 " | tail -n 1 | awk '{print $(NF-1), $NF}')
+    if [ -z "$at" ]; then
+        echo "nothing to tap for $1 on the screen"
+        adb logcat -d -s fabric
+        exit 1
+    fi
+    echo "tap $1 at $at"
+    adb shell input tap $at
+}
+tap act:shoe:Buy # buy the shoes: Fabric asks first, showing the price
+sleep 5
+tap act:confirm:Confirm
+sleep 6
+tap touch:reel # watch the reel
+sleep 6
+tap ask # ask Fabric for the standup update
+sleep 2
+adb shell input text "read%smy%supdate"
+adb shell input keyevent 66
+sleep 8
 adb logcat -d -s fabric
 # The app must still be running, and no keys may sit in the shared folder.
 adb shell pidof dev.fabric.phone

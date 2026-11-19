@@ -105,6 +105,8 @@ pub struct App {
     screen: Option<Screen>,
     typed: String,
     hits: Vec<Hit>,
+    /// The hits changed since the display was last told.
+    new_targets: bool,
     frame: Canvas,
     transition: Option<Transition>,
     ripple: Option<(i32, i32, Instant)>,
@@ -129,6 +131,7 @@ impl App {
             screen: None,
             typed: String::new(),
             hits: vec![],
+            new_targets: false,
             frame,
             transition: None,
             ripple: None,
@@ -158,6 +161,9 @@ impl App {
             }
             if let Some(out) = self.next_frame(Instant::now()) {
                 screen.present(&out);
+                if std::mem::take(&mut self.new_targets) {
+                    screen.targets(&self.hits);
+                }
             }
             thread::sleep(Duration::from_millis(33));
         }
@@ -262,6 +268,9 @@ impl App {
         }
         if let Some(out) = self.next_frame(Instant::now()) {
             screen.present(&out);
+            if std::mem::take(&mut self.new_targets) {
+                screen.targets(&self.hits);
+            }
         }
         entered
     }
@@ -269,11 +278,13 @@ impl App {
     fn redraw(&mut self) {
         if self.screen.is_none() && !self.prompt.is_empty() {
             self.hits = prompt(&mut self.frame, &self.prompt, &self.typed);
+            self.new_targets = true;
             self.dirty = true;
         }
         if let Some(s) = &self.screen {
             let s = aged(s, self.drawn_secs);
             self.hits = draw(&mut self.frame, &self.kind, &s, &self.typed);
+            self.new_targets = true;
             self.dirty = true;
         }
     }
