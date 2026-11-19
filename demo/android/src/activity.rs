@@ -183,7 +183,8 @@ fn run(shared: PathBuf, private: PathBuf) {
     *INPUTS.lock().unwrap() = Some(input_tx);
     // Draw at the panel's own density and shape, so text is sharp and nothing is
     // stretched: a logical screen about 390 wide, at 1 to 3 device pixels per point.
-    let (logical, scale) = layout(panel_size());
+    let panel = panel_size();
+    let (logical, scale) = layout(panel);
     log(&format!("screen {}x{} at {scale}x", logical.0, logical.1));
     let mut window = Window {
         scale,
@@ -191,6 +192,7 @@ fn run(shared: PathBuf, private: PathBuf) {
         inputs,
         last: None,
         targets: vec![],
+        height: panel.map(|p| p.1),
     };
     let mut app = App::with_size("phone".into(), logical, scale);
     let ask = [
@@ -292,6 +294,8 @@ struct Window {
     last: Option<Canvas>,
     /// The tappable places last written to the log.
     targets: Vec<Hit>,
+    /// The usable height (above the navigation bar) when the app started.
+    height: Option<i32>,
 }
 
 impl Display for Window {
@@ -321,8 +325,10 @@ impl Display for Window {
         if panel.0 <= 0 || panel.1 <= 0 {
             return;
         }
-        // Keep clear of the navigation bar, so the bottom row (Ask) stays touchable.
-        let panel = usable(panel);
+        // Keep clear of the navigation bar, so the bottom row (Ask) stays touchable. The
+        // height is fixed at start: the on-screen keyboard also shrinks the content rect,
+        // and the screen must not shrink with it.
+        let panel = (panel.0, panel.1.min(self.height.unwrap_or(panel.1)));
         let size = (frame.w, frame.h);
         if self.fit.as_ref().map(|f| (f.panel, f.logical)) != Some((panel, size)) {
             self.fit = Some(Fit::new(size, panel));
