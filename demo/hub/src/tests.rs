@@ -418,6 +418,34 @@ mod actions {
     }
 
     #[test]
+    fn undo_stays_on_screen_while_it_can_be_used() {
+        let (c, mut m) = (catalog(), opening("cab-ride", NOW));
+        act(&mut m, &c, ask("phone"), "act:shoe:Buy", NOW);
+        act(&mut m, &c, ask("phone"), "act:confirm:Confirm", NOW + 1);
+        for later in [2, crate::space::DONE_SHOWN + 5, UNDO_SECS] {
+            let t = NOW + 1 + later;
+            expire(&mut m, t);
+            let s = crate::compose::compose(
+                &m,
+                &[crate::compose::Device {
+                    id: 1,
+                    kind: "phone".into(),
+                }],
+                t,
+            );
+            let phone = crate::hub::to_link(&s[0], "phone", &m, t);
+            let shoe = std::iter::once(&phone.leader)
+                .chain(&phone.rest)
+                .find(|i| i.id == "shoe")
+                .unwrap_or_else(|| panic!("the bought shoe is on the screen {later}s later"));
+            assert!(shoe.share > 0, "{later}s later it still has space");
+            assert!(shoe.actions.iter().any(|a| a == UNDO), "{later}s later");
+        }
+        expire(&mut m, NOW + 2 + UNDO_SECS);
+        assert!(task(&m, "shoe").is_none(), "then it leaves");
+    }
+
+    #[test]
     fn screens_cannot_invent_actions_or_tasks() {
         let (c, mut m) = (catalog(), opening("cab-ride", NOW));
         assert!(!act(
@@ -703,5 +731,18 @@ mod space {
         assert!(s[1] > 0 && s[1] < s[0], "still shown, small");
         let s = shares(&[&a, &done], "phone", now + DONE_SHOWN);
         assert_eq!(s, vec![100, 0], "gone; the others take its space");
+        // While it can still be undone it keeps a thin strip, even on a full screen.
+        done.actions = vec![crate::actions::UNDO];
+        let others: Vec<Task> = ["b", "c", "d", "e", "f"]
+            .iter()
+            .map(|id| task(id, 5))
+            .collect();
+        let mut all: Vec<&Task> = vec![&a];
+        all.extend(&others);
+        all.push(&done);
+        let s = shares(&all, "phone", now + DONE_SHOWN);
+        assert!(s[6] > 0 && s[6] < 10, "{s:?}");
+        assert_eq!(s.iter().filter(|&&x| x > 0).count(), 5);
+        assert!(s[0] > 0, "the leader stays too");
     }
 }

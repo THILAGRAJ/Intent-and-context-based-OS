@@ -4,7 +4,8 @@
 //! (percent of the screen) from how much it matters at this moment: urgency (a deadline
 //! closing in), what the person just touched, importance, and a lift for the leader.
 //! Only as many activities as the device can hold are shown at all; the rest get no space
-//! until the context brings them back. A finished activity shrinks, then steps aside.
+//! until the context brings them back. A finished activity shrinks, then steps aside to a
+//! thin strip while it can still be undone, and leaves when it no longer can.
 
 use crate::moment::Task;
 
@@ -23,11 +24,21 @@ fn room(kind: &str) -> usize {
     }
 }
 
+fn undoable(t: &Task) -> bool {
+    t.actions.contains(&crate::actions::UNDO)
+}
+
 /// Shares (0 to 100, summing to 100 over the shown ones) for `tasks`, the leader first.
 pub fn shares(tasks: &[&Task], kind: &str, now: u64) -> Vec<u8> {
     let weight = |i: usize, t: &Task| -> f32 {
         if let Some(d) = t.done_at {
-            return if now >= d + DONE_SHOWN { 0.0 } else { 1.0 };
+            return if now < d + DONE_SHOWN {
+                1.0
+            } else if undoable(t) {
+                0.01 // the smallest strip, so Undo stays in reach
+            } else {
+                0.0
+            };
         }
         let mut w = t.score(now) as f32;
         if i == 0 {
@@ -47,10 +58,19 @@ pub fn shares(tasks: &[&Task], kind: &str, now: u64) -> Vec<u8> {
     let mut order: Vec<usize> = (0..tasks.len()).filter(|&i| w[i] > 0.0).collect();
     order.sort_by(|&a, &b| w[b].total_cmp(&w[a]).then(a.cmp(&b)));
     order.truncate(room(kind));
-    // The leader is always shown.
-    if !tasks.is_empty() && w[0] > 0.0 && !order.contains(&0) {
-        order.pop();
-        order.push(0);
+    // The leader is always shown, and so is anything that can still be undone.
+    let pinned = (0..tasks.len())
+        .filter(|&i| w[i] > 0.0 && (i == 0 || (tasks[i].done_at.is_some() && undoable(tasks[i]))));
+    for i in pinned.collect::<Vec<_>>() {
+        if !order.contains(&i) {
+            if let Some(drop) = order
+                .iter()
+                .rposition(|&o| o != 0 && !(tasks[o].done_at.is_some() && undoable(tasks[o])))
+            {
+                order.remove(drop);
+            }
+            order.push(i);
+        }
     }
     let total: f32 = order.iter().map(|&i| w[i]).sum();
     let mut out = vec![0u8; tasks.len()];
