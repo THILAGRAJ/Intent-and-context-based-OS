@@ -25,14 +25,22 @@ adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity
 files=/sdcard/Android/data/dev.fabric.phone/files
 # Since Android 11 the adb shell may not write into another app's folder. Emulators let
 # adb run as root, which can; on a phone without root this is skipped.
+printf '%s\n' "${FABRIC_TEST_HUB:-10.0.2.2:7879}" >"$work/hub"
 if adb root 2>/dev/null | grep -qv "cannot"; then
     sleep 2
     adb wait-for-device
+    # As root, write below the storage layer and hand the files to the app's user.
+    app=$(adb shell stat -c %u /data/data/dev.fabric.phone | tr -d '\r')
+    lower=/data/media/0/Android/data/dev.fabric.phone/files
+    adb shell mkdir -p "$lower"
+    adb push "$work/hub" "$lower/hub"
+    adb push "$work/keys/devices/phone" "$lower/keys"
+    adb shell chown -R "$app:1078" "$lower"
+else
+    adb shell mkdir -p "$files"
+    adb push "$work/hub" "$files/hub"
+    adb push "$work/keys/devices/phone" "$files/keys"
 fi
-printf '%s\n' "${FABRIC_TEST_HUB:-10.0.2.2:7879}" >"$work/hub"
-adb shell mkdir -p "$files"
-adb push "$work/hub" "$files/hub"
-adb push "$work/keys/devices/phone" "$files/keys"
 
 i=0
 until grep -q "device joined: phone" "$work/hub.log"; do
