@@ -23,11 +23,14 @@ cp "$root/target/aarch64-linux-android/release/libfabric_android.so" "$out/apk/l
 "$tools/zipalign" -p -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 
 # A signing key kept outside the repo, so updates install over the previous build.
+# FABRIC_APK_PASS is its password (in CI, from repository secrets).
 ks=${FABRIC_APK_KEYSTORE:-$HOME/.android/fabric.keystore}
+pass=${FABRIC_APK_PASS:-android}
 if [ ! -f "$ks" ]; then
     mkdir -p "$(dirname "$ks")"
-    keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias fabric \
+    keytool -genkeypair -keystore "$ks" -storepass "$pass" -keypass "$pass" -alias fabric \
         -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Fabric
 fi
-"$tools/apksigner" sign --ks "$ks" --ks-pass pass:android --out "$out/fabric.apk" "$out/aligned.apk"
+FABRIC_APK_PASS=$pass "$tools/apksigner" sign --ks "$ks" --ks-pass env:FABRIC_APK_PASS \
+    --out "$out/fabric.apk" "$out/aligned.apk"
 echo "built $out/fabric.apk"

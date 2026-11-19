@@ -35,7 +35,7 @@ FABRIC_DISPLAY=native FABRIC_KIND=laptop FABRIC_HUB=<hub-ip>:7879 fabric-device
 
 It needs read and write access to `/dev/dri/card0` and read access to `/dev/input/event*`. These are root, or the `video` and `input` groups. The logical screen is scaled up evenly to the panel and centred.
 
-On the phone (Android stays in place), install the app. Every change to master publishes it at https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk: open that link on the phone, allow your browser to install unknown apps when Android asks, and tap Install. Or build it yourself. Then give it its pairing and the hub's address:
+On the phone (Android stays in place), install the app. Every change to master publishes it at https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk: open that link on the phone, allow your browser to install unknown apps when Android asks, and tap Install. Or build it yourself. (Until the repository has its `FABRIC_APK_KEYSTORE` and `FABRIC_APK_KEYSTORE_PASS` secrets, each published build has its own signing key, so uninstall the old app before installing a newer one.) Then give it its pairing and the hub's address:
 
 ```sh
 demo/android/build-apk.sh            # needs ANDROID_HOME and ANDROID_NDK_HOME; CI builds it too

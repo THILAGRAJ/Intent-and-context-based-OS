@@ -19,12 +19,20 @@ jobs:
         with:
           toolchain: "1.97.0"
           targets: aarch64-linux-android
-      # The same signing key every time, so a new build installs over the old one.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/fabric.keystore
-          key: fabric-apk-keystore-v1
-      - run: demo/android/build-apk.sh
+      # The signing key comes only from repository secrets (never a cache, which pull
+      # requests can read). Without them each build gets a one-off key, and installing it
+      # over an older build needs an uninstall first.
+      - env:
+          KEYSTORE: ${{ secrets.FABRIC_APK_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            mkdir -p ~/.android && printf '%s' "$KEYSTORE" | base64 -d > ~/.android/fabric.keystore
+          else
+            echo "::warning::FABRIC_APK_KEYSTORE secret missing: one-off signing key for this build"
+          fi
+      - env:
+          FABRIC_APK_PASS: ${{ secrets.FABRIC_APK_KEYSTORE_PASS }}
+        run: demo/android/build-apk.sh
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
