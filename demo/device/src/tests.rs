@@ -31,7 +31,7 @@ fn settle(app: &mut App) -> Instant {
 }
 
 /// The rectangle each activity has on screen once the layout settles.
-fn rect_of(app: &App, id: &str) -> Option<fabric_render::hand::Rect> {
+fn rect_of(app: &App, id: &str) -> Option<fabric_render::scene::Rect> {
     app.places.iter().find(|(i, _)| i.id == id).map(|(_, r)| *r)
 }
 
@@ -295,4 +295,57 @@ fn host_and_code_split_even_without_the_space() {
     );
     assert_eq!(s("10.0.2.2"), None);
     assert_eq!(s("ABCDE-FGHJK"), None, "a code alone has no host");
+}
+
+#[test]
+fn pictures_from_the_hub_are_kept_and_drawn() {
+    let mut app = App::new("phone".into());
+    let Msg::Screen(mut s) = screen("shoe") else {
+        unreachable!()
+    };
+    s.leader.form = "product".into();
+    s.leader.image = "dot".into();
+    app.on_msg(Msg::Screen(s));
+    settle(&mut app);
+    let before = app.frame.clone();
+    // A 1 x 1 opaque white QOI picture.
+    let mut q = b"qoif".to_vec();
+    q.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 4, 0, 0xfe, 255, 255, 255]);
+    q.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+    app.on_msg(Msg::Image {
+        name: "dot".into(),
+        data: q,
+    });
+    assert!(app.images.contains_key("dot"));
+    assert_ne!(before, app.frame, "the picture is in the scene now");
+    // A broken picture is ignored.
+    app.on_msg(Msg::Image {
+        name: "bad".into(),
+        data: vec![1, 2, 3],
+    });
+    assert!(!app.images.contains_key("bad"));
+}
+
+#[test]
+fn a_device_that_falls_behind_drops_costly_effects() {
+    let mut app = App::new("phone".into());
+    app.on_msg(screen("shoe"));
+    assert!(app.effects());
+    for _ in 0..SLOW_RUN {
+        app.pace(SLOW_FRAME * 2);
+    }
+    assert!(!app.effects(), "glow and blur off, same scene");
+    settle(&mut app);
+    assert!(app.hits.iter().any(|h| h.input == "touch:ride"));
+}
+
+#[test]
+fn a_new_stage_hands_over_the_background_softly() {
+    let mut app = App::new("phone".into());
+    app.on_msg(screen("shoe"));
+    settle(&mut app);
+    app.on_msg(screen("reel"));
+    let t = app.transition.as_ref().expect("a soft hand-over");
+    assert_eq!(t.length, MORPH);
+    assert!(app.morph.is_some(), "while the activities move");
 }

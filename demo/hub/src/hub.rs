@@ -26,6 +26,8 @@ struct Device {
     /// The device's paired public key, so the link closes if it is unpaired.
     key: [u8; 32],
     stream: SecureWriter,
+    /// Pictures this device already has.
+    images: std::collections::HashSet<String>,
 }
 
 pub struct Hub {
@@ -65,6 +67,7 @@ impl Hub {
                 kind,
                 key,
                 stream,
+                images: Default::default(),
             });
         }
         Self::refresh(&mut g);
@@ -194,13 +197,34 @@ impl Hub {
                 let Some(s) = screens.iter().find(|s| s.device == d.id) else {
                     return true;
                 };
-                send(&mut d.stream, &Msg::Screen(to_link(s, &d.kind, moment, t))).is_ok()
+                let screen = to_link(s, &d.kind, moment, t);
+                send_images(d, &screen).is_ok() && send(&mut d.stream, &Msg::Screen(screen)).is_ok()
             });
             if g.devices.len() == before {
                 return;
             }
         }
     }
+}
+
+/// Send a device the pictures on `screen` it does not have yet.
+fn send_images(d: &mut Device, screen: &Screen) -> std::io::Result<()> {
+    for i in std::iter::once(&screen.leader).chain(&screen.rest) {
+        if i.image.is_empty() || i.share == 0 || d.images.contains(&i.image) {
+            continue;
+        }
+        if let Some(data) = crate::images::get(&i.image) {
+            send(
+                &mut d.stream,
+                &Msg::Image {
+                    name: i.image.clone(),
+                    data: data.to_vec(),
+                },
+            )?;
+            d.images.insert(i.image.clone());
+        }
+    }
+    Ok(())
 }
 
 /// A composed screen as the link message a device draws from.
@@ -217,8 +241,20 @@ pub fn to_link(s: &compose::Screen, kind: &str, m: &Moment, now: u64) -> Screen 
         .collect();
     let share = crate::space::shares(&all, kind, now);
     let share_of = |id: &str| all.iter().position(|t| t.id == id).map_or(0, |i| share[i]);
+    let parts = crate::scene::parts(&all, &share, now);
+    let shown: Vec<&crate::moment::Task> = all
+        .iter()
+        .zip(&parts)
+        .filter(|(_, p)| p.is_some())
+        .map(|(t, _)| *t)
+        .collect();
+    let notes = crate::weave::notes(&shown, now);
     let item = |id: &str, depth: u8, leads_on: Option<&String>| {
         let t = task(id);
+        let part = all
+            .iter()
+            .position(|x| x.id == id)
+            .and_then(|i| parts[i].clone());
         Item {
             id: t.id.into(),
             title: t.title.clone(),
@@ -233,6 +269,10 @@ pub fn to_link(s: &compose::Screen, kind: &str, m: &Moment, now: u64) -> Screen 
             leads_on: leads_on.cloned().unwrap_or_default(),
             form: t.form.into(),
             share: share_of(id),
+            role: part.as_ref().map_or(fabric_link::Role::Line, |p| p.role) as u8,
+            near: part.and_then(|p| p.near).unwrap_or_default().into(),
+            note: notes.get(t.id).cloned().unwrap_or_default(),
+            image: t.image.into(),
         }
     };
     Screen {

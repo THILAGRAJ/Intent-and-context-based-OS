@@ -14,7 +14,8 @@ pub mod sim;
 pub use display::{Display, Fit, Native};
 use fabric_link::{Item, Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
-use fabric_render::hand::{Rect, layout, surfaces};
+use fabric_render::scene::{Rect, layout, paint};
+use fabric_render::ui::Images;
 use fabric_render::ui::Ui;
 use fabric_render::{ASK, Hit, draw_at, logical_size, prompt_at};
 use fabric_secure::{Keypair, SecureWriter, connect, keyring};
@@ -135,7 +136,17 @@ pub struct App {
     /// Phones: where each shown activity is now, and the move under way, if any.
     places: Vec<(Item, Rect)>,
     morph: Option<Morph>,
+    /// Pictures received from the hub, by name.
+    images: Images,
+    /// Whether to draw costly effects; turned off if frames take too long here.
+    effects: bool,
+    /// Slow frames in a row.
+    slow: u32,
 }
+
+/// A frame slower than this, many times in a row, turns costly effects off.
+const SLOW_FRAME: Duration = Duration::from_millis(45);
+const SLOW_RUN: u32 = 12;
 
 impl App {
     pub fn new(kind: String) -> Self {
@@ -166,6 +177,9 @@ impl App {
             prompt: vec![],
             places: vec![],
             morph: None,
+            images: Images::new(),
+            effects: true,
+            slow: 0,
         }
     }
 
@@ -185,7 +199,10 @@ impl App {
             if let Some(show) = self.keyboard.take() {
                 screen.keyboard(show);
             }
-            if let Some(out) = self.next_frame(Instant::now()) {
+            let started = Instant::now();
+            let frame = self.next_frame(started);
+            self.pace(started.elapsed());
+            if let Some(out) = frame {
                 screen.present(&out);
                 if std::mem::take(&mut self.new_targets) {
                     screen.targets(&self.hits);
@@ -195,9 +212,38 @@ impl App {
         }
     }
 
-    /// A new screen from the hub. A new leader starts a blur-and-refocus transition.
+    /// How long the last frame took to draw. A device that keeps falling behind drops
+    /// glow and blur and keeps the same scene, so weaker hardware stays smooth.
+    pub fn pace(&mut self, took: Duration) {
+        if !self.effects || self.morph.is_none() && self.transition.is_none() {
+            return;
+        }
+        self.slow = if took > SLOW_FRAME { self.slow + 1 } else { 0 };
+        if self.slow >= SLOW_RUN {
+            self.effects = false;
+            self.redraw();
+        }
+    }
+
+    /// Whether costly effects are still on.
+    pub fn effects(&self) -> bool {
+        self.effects
+    }
+
+    /// A new screen or picture from the hub. A new leader starts a blur-and-refocus
+    /// transition.
     pub fn on_msg(&mut self, m: Msg) {
-        let Msg::Screen(s) = m else { return };
+        let s = match m {
+            Msg::Screen(s) => s,
+            Msg::Image { name, data } => {
+                if let Some(img) = fabric_render::image::decode(&data) {
+                    self.images.insert(name, img);
+                    self.redraw();
+                }
+                return;
+            }
+            _ => return,
+        };
         let new_leader = self
             .screen
             .as_ref()
@@ -209,11 +255,32 @@ impl App {
             .is_some_and(|old| ids(old) != ids(&s) || old.held != s.held);
         let from = self.frame.clone();
         if fabric_render::shares_screen(&self.kind) {
+            let old_stage = self
+                .screen
+                .as_ref()
+                .map(|o| fabric_render::scene::stage(o).id.clone());
+            let new_stage = old_stage.is_some_and(|o| o != fabric_render::scene::stage(&s).id);
             self.rearrange(&s, Instant::now());
             self.screen = Some(s);
             self.received = Instant::now();
             self.drawn_secs = 0;
             self.redraw();
+            if new_stage {
+                // The background changes hands: the old scene softens away while the new
+                // one comes into focus, as the activities glide to their new places.
+                let (mut from_blur, mut to_blur) = (from.clone(), self.frame.clone());
+                if self.effects {
+                    from_blur.blur(10 * self.scale);
+                    to_blur.blur(10 * self.scale);
+                }
+                self.transition = Some(Transition {
+                    from,
+                    from_blur,
+                    to_blur,
+                    start: Instant::now(),
+                    length: MORPH,
+                });
+            }
             return;
         }
         self.screen = Some(s);
@@ -388,9 +455,11 @@ impl App {
         let refs: Vec<(&Item, Rect)> = placed.iter().map(|(i, r)| (i, *r)).collect();
         let shown = self.places.len();
         let hidden = (1 + s.rest.len()).saturating_sub(shown) + s.held as usize;
-        self.frame.backdrop(s.leader.light);
+        let stage = fabric_render::scene::stage(s).clone();
         let mut ui = Ui::new(&mut self.frame, self.scale);
-        self.hits = surfaces(&mut ui, &refs, &s.cause, hidden, &self.typed);
+        ui.images = Some(&self.images);
+        ui.effects = self.effects;
+        self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &self.typed);
     }
 
     /// Countdowns tick on the device every second; the hub only corrects them.

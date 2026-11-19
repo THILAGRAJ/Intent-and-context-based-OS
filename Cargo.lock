@@ -181,6 +181,7 @@ name = "fabric-demo-hub"
 version = "0.1.0"
 dependencies = [
  "fabric-link",
+ "fabric-render",
  "fabric-secure",
 ]
 

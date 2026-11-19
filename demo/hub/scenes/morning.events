@@ -1,12 +1,12 @@
 # A morning on the way to work, recorded for the phone demo: only what apps, sensors and
 # the person said, at seconds from the start. Fabric decides every moment which of these
 # activities show, which leads and how much of the screen each gets.
-0	notify	id=shoe	app=Shop	form=product	title=Feather Run 3	importance=6	light=ff9a5a	due=70	fits=phone|laptop|tablet	keywords=shoe|feather	actions=Buy	lines=₹8,999 · 212 g, 40 g lighter than yours · 4.6★|Order in time for Friday
-0	notify	id=ride	app=Ride	form=trip	title=Ride to the office	importance=5	light=5aa9ff	due=140	keywords=ride|cab|driver	actions=Share trip|Call	lines=KA 01 AB 4321 · Ravi · 4.9★|Fare ₹312, paid by UPI
+0	notify	id=shoe	app=Shop	form=product	title=Feather Run 3	importance=6	light=ff9a5a	due=70	fits=phone|laptop|tablet	keywords=shoe|feather	about=feather-run-3	image=shoe	actions=Buy	lines=₹8,999 · 212 g, 40 g lighter than yours · 4.6★|Order in time for Friday
+0	notify	id=ride	app=Ride	form=trip	title=Ride to the office	importance=5	light=5aa9ff	due=140	keywords=ride|cab|driver	image=driver	actions=Share trip|Call	lines=KA 01 AB 4321 · Ravi · 4.9★|Fare ₹312, paid by UPI
 0	notify	id=standup	app=Work	form=agenda	title=Standup at 10:00	importance=4	light=9b7bff	due=600	fits=phone|laptop	keywords=update|standup	actions=Read my update	lines=Pricing page is live on staging.|Still waiting on legal for the vendor terms.|Locking the Q4 date with Arun today.
-0	notify	id=reel	app=Videos	form=media	title=10K pacing	importance=3	light=ffcf5a	fits=phone|tablet|tv|laptop	keywords=reel|video|pacing	actions=Play	lines=Run Club · 0:25 of 0:48
+0	notify	id=reel	app=Videos	form=media	title=10K pacing	importance=3	light=ffcf5a	fits=phone|tablet|tv|laptop	keywords=reel|video|pacing	mentions=feather-run-3	image=runner	actions=Play	lines=Run Club · 0:25 of 0:48
 0	notify	id=music	app=Music	form=audio	title=Morning run mix	importance=1	light=5affc8	fits=watch|phone	keywords=music|song	lines=Track 4 · in your earbuds
 0	notify	id=weather	app=Weather	form=info	title=Office: 24°, clear	importance=1	light=7fd4ff	keywords=weather|rain	lines=No rain until evening
 60	notify	id=feed	app=Social	form=social	title=Run Club	importance=4	light=ff7ab8	fits=phone|tablet	keywords=feed|club|posts	actions=Open	lines=Neha ran 10K in 48 min|Arjun shared a new route|Dev: who's in for Sunday?
-90	update	id=ride	title=Arriving at Gate 2	due=40	now=yes	lines=KA 01 AB 4321 · Ravi|Walk 2 min to Room 4B after drop-off
+90	update	id=ride	title=Gate 2	due=40	now=yes	actions=Tip|Call	lines=KA 01 AB 4321 · Ravi|Walk 2 min to Room 4B after drop-off
 125	done	id=ride

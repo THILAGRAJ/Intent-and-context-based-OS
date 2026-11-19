@@ -1,6 +1,6 @@
 use super::*;
 use canvas::Canvas;
-use fabric_link::{Item, Screen};
+use fabric_link::{Item, Role, Screen};
 
 fn screen() -> Screen {
     Screen {
@@ -188,13 +188,16 @@ fn shaped() -> Screen {
     s.rest[1].form = "media".into();
     s.leader.share = 34;
     s.rest[0].share = 24;
-    s.rest[1].share = 18;
+    s.rest[0].role = Role::Block as u8;
+    s.rest[1].share = 9;
+    s.rest[1].role = Role::Glance as u8;
     s.rest.push(Item {
         id: "music".into(),
         title: "Morning run mix".into(),
         form: "audio".into(),
         depth: 3,
         share: 8,
+        role: Role::Ambient as u8,
         ..Item::default()
     });
     s.rest.push(Item {
@@ -205,13 +208,14 @@ fn shaped() -> Screen {
         lines: vec!["Suggested reply: Yes".into()],
         depth: 2,
         share: 12,
+        role: Role::Line as u8,
         ..Item::default()
     });
     s
 }
 
 #[test]
-fn phone_places_each_task_by_its_form() {
+fn phone_paints_one_scene_led_by_the_stage() {
     for scale in 1..=3 {
         let mut cv = Canvas::new(360 * scale, 760 * scale);
         let hits = draw_at(&mut cv, "phone", scale, &shaped(), "");
@@ -221,21 +225,24 @@ fn phone_places_each_task_by_its_form() {
                 .unwrap_or_else(|| panic!("{input} at scale {scale}"))
                 .clone()
         };
-        // Every activity gets space in proportion to its share, biggest first.
+        // The stage leads at the top with the most space; the others float below it.
         let area = |id: &str| {
             let h = at(&format!("touch:{id}"));
             h.w * h.h
         };
-        assert!(area("shoe") > area("ride") && area("ride") > area("music"));
+        assert!(area("shoe") > area("ride") && area("ride") > area("arun"));
         assert!(at("touch:shoe").y < at("touch:ride").y);
+        assert!(at("touch:ride").y < at("touch:arun").y);
+        // Each keeps its actions where it sits, and Ask is always there.
         at("act:ride:Share trip");
-        at(ASK);
-        // A message can be answered where it sits.
         at("act:arun:Yes");
-        at("act:shoe:Buy");
+        at(ASK);
+        // The action to take is a large touch target, though no box is drawn.
+        let buy = at("act:shoe:Buy");
+        assert!(buy.h >= 44, "{buy:?}");
         for h in &hits {
             assert!(
-                h.x >= 0 && h.y >= 0 && h.x + h.w <= 360 && h.y + h.h <= 760,
+                h.x >= -10 && h.y >= 0 && h.x + h.w <= 370 && h.y + h.h <= 760,
                 "{h:?}"
             );
         }
@@ -253,15 +260,73 @@ fn activities_without_a_share_stay_hidden() {
 }
 
 #[test]
-fn small_activities_pair_up_side_by_side() {
-    let placed = hand::layout(&shaped(), 360, 760);
+fn the_scene_flows_from_the_stage_down_to_the_ambient_line() {
+    let placed = scene::layout(&shaped(), 360, 760);
     let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
-    // The music and the message are small: they share one row.
-    assert_eq!(r("music").y, r("arun").y);
-    assert!(r("music").w < 200 && r("shoe").w > 300);
+    assert_eq!(placed[0].0, "shoe", "the stage comes first");
+    assert!(r("shoe").h > r("ride").h);
+    // A glance is small and sits in a row; the ambient line sits just above Ask.
+    assert!(r("reel").w < 160 && r("reel").h < 60);
+    assert!(r("music").y > 640 && r("music").h < 40);
+    let mut ys: Vec<(i32, i32)> = placed
+        .iter()
+        .filter(|(i, _)| i != "music")
+        .map(|(_, a)| (a.y, a.y + a.h))
+        .collect();
+    ys.sort();
+    for p in ys.windows(2) {
+        assert!(p[0].1 <= p[1].0 || p[0].0 == p[1].0, "no overlap: {ys:?}");
+    }
     for (_, a) in &placed {
         assert!(a.y >= 0 && a.y + a.h <= 760);
     }
+}
+
+#[test]
+fn what_the_stage_features_joins_it() {
+    let mut s = shaped();
+    s.leader.form = "media".into();
+    s.leader.id = "reel2".into();
+    s.rest[1].near = "reel2".into();
+    s.rest[1].note = "The shoe in this video.".into();
+    s.rest[1].actions = vec!["Buy".into()];
+    let placed = scene::layout(&s, 360, 760);
+    assert_eq!(placed[1].0, "reel", "right under the stage");
+    let mut cv = Canvas::new(360, 760);
+    let hits = draw(&mut cv, "phone", &s, "");
+    assert!(hits.iter().any(|h| h.input == "act:reel:Buy"));
+}
+
+#[test]
+fn pictures_decode_and_draw() {
+    // A 2 x 1 QOI picture: one opaque red pixel, then one run of it.
+    let mut q = b"qoif".to_vec();
+    q.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 1, 4, 0]);
+    q.extend_from_slice(&[0xfe, 255, 0, 0, 0xc0]);
+    q.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+    let img = image::decode(&q).unwrap();
+    assert_eq!((img.w, img.h), (2, 1));
+    assert_eq!(img.px, vec![0xffff_0000, 0xffff_0000]);
+    let mut cv = Canvas::new(8, 8);
+    cv.image(&img, 0, 0, 8, 8, 255);
+    assert_eq!(cv.get(4, 4), 0xff0000);
+    // Malformed or huge pictures are refused.
+    assert!(image::decode(&q[..12]).is_none());
+    let mut big = q.clone();
+    big[4..8].copy_from_slice(&100_000u32.to_be_bytes());
+    assert!(image::decode(&big).is_none());
+}
+
+#[test]
+fn slow_devices_keep_the_scene_without_glow() {
+    let s = shaped();
+    let (mut a, mut b) = (Canvas::new(360, 760), Canvas::new(360, 760));
+    let rich = scene::handheld(&mut ui::Ui::new(&mut a, 1), &s, "");
+    let mut plain = ui::Ui::new(&mut b, 1);
+    plain.effects = false;
+    let plain = scene::handheld(&mut plain, &s, "");
+    assert_eq!(rich, plain, "same places and actions");
+    assert_ne!(a, b, "drawn more simply");
 }
 
 #[test]

@@ -24,8 +24,7 @@ fn item(
         deadline_in: due.map(|d| d.0),
         window: due.map_or(0, |d| d.1),
         depth,
-        leads_on: String::new(),
-        share: 0,
+        ..Item::default()
     }
 }
 

@@ -2,9 +2,9 @@
 # seconds from the start. No screens: Fabric composes every screen from these live.
 # Fields are tab-separated key=value; lists use "|".
 0	activity	busy=90	what=choosing shoes
-0	notify	id=shoe	app=Shop	form=product	title=Feather Run 3	importance=6	light=ff9a5a	due=600	fits=phone|laptop|tablet	keywords=shoe|feather	actions=Buy	lines=₹8,999 · 212 g, 40 g lighter than yours · 4.6★|10 min left to order for Friday
-0	notify	id=ride	app=Ride	form=trip	title=Ride to the office	importance=5	light=5aa9ff	due=840	keywords=ride|cab|driver	actions=Share trip|Call	lines=14 min · KA 01 AB 4321 · Ravi|Fare ₹312
-0	notify	id=reel	app=Videos	form=media	title=10K pacing	importance=3	light=ffcf5a	fits=phone|tablet|tv|laptop	keywords=reel|video|pacing	actions=Play	lines=Reel paused at 0:25
+0	notify	id=shoe	app=Shop	form=product	title=Feather Run 3	importance=6	light=ff9a5a	due=600	fits=phone|laptop|tablet	keywords=shoe|feather	about=feather-run-3	image=shoe	actions=Buy	lines=₹8,999 · 212 g, 40 g lighter than yours · 4.6★|10 min left to order for Friday
+0	notify	id=ride	app=Ride	form=trip	title=Ride to the office	importance=5	light=5aa9ff	due=840	keywords=ride|cab|driver	image=driver	actions=Share trip|Call	lines=14 min · KA 01 AB 4321 · Ravi|Fare ₹312
+0	notify	id=reel	app=Videos	form=media	title=10K pacing	importance=3	light=ffcf5a	fits=phone|tablet|tv|laptop	keywords=reel|video|pacing	mentions=feather-run-3	image=runner	actions=Play	lines=Reel paused at 0:25
 0	notify	id=standup	app=Work	form=agenda	title=Standup at 10:00	importance=4	light=9b7bff	due=1380	fits=phone|laptop	keywords=update|standup	actions=Read my update	lines=Your three points are ready
 0	notify	id=music	app=Music	form=audio	title=Morning run mix	importance=1	light=5affc8	fits=watch|phone	keywords=music|song	lines=Playing in earbuds
 0	notify	id=weather	app=Weather	form=info	title=Weather at the office	importance=1	light=7fd4ff	keywords=weather|rain	lines=Checking…

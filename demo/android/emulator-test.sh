@@ -1,9 +1,10 @@
 #!/bin/sh
 # Check the phone app end to end on a running Android emulator (or a phone on USB): start a
 # hub on this machine playing the recorded morning, install the app, pair it by typing a
-# one-time code, and wait until the hub says the phone joined. Then buys the shoes, taps the
-# reel and asks for the standup update, and watches the screen rearrange itself as the feed
-# arrives, the ride nears the drop-off and then ends. Saves a screenshot to
+# one-time code, and wait until the hub says the phone joined. Then watches the reel (the
+# shoe in it joins the video's scene), buys the shoe from there, asks for the standup
+# update, and watches the scene rearrange itself as the feed arrives, the ride nears the
+# drop-off and then ends. Saves a screenshot to
 # target/emulator/phone.png and a 150-second screen recording to target/emulator/phone.mp4.
 # Needs adb, and the app: FABRIC_APK, or target/android/fabric.apk (demo/android/build-apk.sh).
 # FABRIC_TEST_KEEP=1 keeps the hub running afterwards, to try the app by hand.
@@ -108,7 +109,9 @@ tap() {
     sleep 1
     on_screen "after tapping $1"
 }
-tap act:shoe:Buy # buy the shoes: Fabric asks first, showing the price
+tap touch:reel # watch the reel: it takes the scene, and the shoe in it joins
+sleep 5
+tap act:shoe:Buy # buy the shoe from the video: Fabric asks first, showing the price
 sleep 5
 tap act:confirm:Confirm
 sleep 6
@@ -116,8 +119,7 @@ if targets | grep -q " target act:confirm:"; then
     echo "the purchase was not confirmed: the question is still on screen"
     exit 1
 fi
-tap touch:reel # watch the reel
-sleep 6
+sleep 4
 tap ask # ask Fabric for the standup update
 sleep 2
 adb shell input text "read%smy%supdate"
