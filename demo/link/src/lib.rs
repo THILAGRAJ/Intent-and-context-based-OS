@@ -34,6 +34,8 @@ pub struct Item {
     /// fitting place: "trip", "product", "media", "agenda", "audio", "message", "info",
     /// or "" when unknown.
     pub form: String,
+    /// Percent of the screen this activity gets now (0: not shown at this moment).
+    pub share: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,6 +101,7 @@ impl Enc {
         self.u8(i.depth);
         self.str(&i.leads_on);
         self.str(&i.form);
+        self.u8(i.share);
     }
 }
 
@@ -149,6 +152,7 @@ impl Dec<'_> {
             depth: self.u8()?,
             leads_on: self.str()?,
             form: self.str()?,
+            share: self.u8()?,
         })
     }
 }

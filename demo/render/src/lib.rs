@@ -3,7 +3,7 @@
 
 pub mod canvas;
 pub mod font;
-mod hand;
+pub mod hand;
 pub mod ui;
 
 use canvas::Canvas;
@@ -50,6 +50,12 @@ pub fn countdown(secs: u32) -> String {
     } else {
         format!("{secs} s")
     }
+}
+
+/// Whether a kind of device shows several activities sharing its screen (phones and
+/// tablets), laid out by `hand::layout` and animated by the device between moments.
+pub fn shares_screen(kind: &str) -> bool {
+    !matches!(kind, "watch" | "tv" | "laptop")
 }
 
 /// Draw the whole screen; `typed` is what the person is typing into Ask.

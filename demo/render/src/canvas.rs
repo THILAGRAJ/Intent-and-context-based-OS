@@ -6,6 +6,8 @@ pub struct Canvas {
     pub w: i32,
     pub h: i32,
     pub px: Vec<u32>,
+    /// Drawing only lands inside this rectangle (x, y, w, h), when set.
+    pub clip: Option<(i32, i32, i32, i32)>,
 }
 
 pub fn rgb(c: u32) -> (u32, u32, u32) {
@@ -26,6 +28,7 @@ impl Canvas {
             w,
             h,
             px: vec![0; (w.max(0) * h.max(0)) as usize],
+            clip: None,
         }
     }
 
@@ -35,6 +38,11 @@ impl Canvas {
 
     pub fn blend(&mut self, x: i32, y: i32, c: u32, a: u32) {
         if a == 0 || x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        if let Some((cx, cy, cw, ch)) = self.clip
+            && (x < cx || y < cy || x >= cx + cw || y >= cy + ch)
+        {
             return;
         }
         let i = (y * self.w + x) as usize;

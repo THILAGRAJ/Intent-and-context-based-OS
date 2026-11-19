@@ -199,6 +199,7 @@ fn run(m: &mut Moment, task: &'static str, action: &str, effect: Effect, now: u6
     t.deadline = None;
     t.importance = t.importance.min(2);
     t.last_touch = Some(now);
+    t.done_at = Some(now);
     m.timeline.push(Entry {
         at: now,
         task,
@@ -250,4 +251,7 @@ pub fn expire(m: &mut Moment, now: u64) {
             t.actions.retain(|a| *a != UNDO);
         }
     }
+    // Once it can no longer be undone, a finished activity is gone for good.
+    m.tasks
+        .retain(|t| !t.done_at.is_some_and(|d| now > d + UNDO_SECS));
 }

@@ -165,6 +165,7 @@ pub fn scene(name: &str) -> Option<Vec<Event>> {
     let text = match name {
         "cab-ride" => include_str!("../scenes/cab-ride.events"),
         "evening" => include_str!("../scenes/evening.events"),
+        "morning" => include_str!("../scenes/morning.events"),
         _ => return None,
     };
     Some(parse(text).expect("recorded scenes parse"))

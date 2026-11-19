@@ -12,6 +12,7 @@ fn screen() -> Screen {
             light: 0xff9a5a,
             deadline_in: Some(300),
             window: 600,
+            share: 50,
             ..Item::default()
         },
         rest: vec![
@@ -20,12 +21,14 @@ fn screen() -> Screen {
                 title: "Ride to the office".into(),
                 deadline_in: Some(840),
                 depth: 1,
+                share: 30,
                 ..Item::default()
             },
             Item {
                 id: "reel".into(),
                 title: "10K pacing".into(),
                 depth: 2,
+                share: 20,
                 leads_on: "tv".into(),
                 ..Item::default()
             },
@@ -183,11 +186,15 @@ fn shaped() -> Screen {
     s.rest[0].form = "trip".into();
     s.rest[0].actions = vec!["Share trip".into(), "Call".into()];
     s.rest[1].form = "media".into();
+    s.leader.share = 34;
+    s.rest[0].share = 24;
+    s.rest[1].share = 18;
     s.rest.push(Item {
         id: "music".into(),
         title: "Morning run mix".into(),
         form: "audio".into(),
         depth: 3,
+        share: 8,
         ..Item::default()
     });
     s.rest.push(Item {
@@ -197,6 +204,7 @@ fn shaped() -> Screen {
         actions: vec!["Yes".into()],
         lines: vec!["Suggested reply: Yes".into()],
         depth: 2,
+        share: 12,
         ..Item::default()
     });
     s
@@ -213,12 +221,14 @@ fn phone_places_each_task_by_its_form() {
                 .unwrap_or_else(|| panic!("{input} at scale {scale}"))
                 .clone()
         };
-        // The trip runs along the top, with its actions as links.
-        assert!(at("touch:ride").y < at("touch:shoe").y);
+        // Every activity gets space in proportion to its share, biggest first.
+        let area = |id: &str| {
+            let h = at(&format!("touch:{id}"));
+            h.w * h.h
+        };
+        assert!(area("shoe") > area("ride") && area("ride") > area("music"));
+        assert!(at("touch:shoe").y < at("touch:ride").y);
         at("act:ride:Share trip");
-        // Audio sits at the bottom, beside Ask.
-        assert!(at("touch:music").y > at("touch:reel").y);
-        assert!(at("touch:music").y > 600);
         at(ASK);
         // A message can be answered where it sits.
         at("act:arun:Yes");
@@ -229,6 +239,28 @@ fn phone_places_each_task_by_its_form() {
                 "{h:?}"
             );
         }
+    }
+}
+
+#[test]
+fn activities_without_a_share_stay_hidden() {
+    let mut s = shaped();
+    s.rest[1].share = 0;
+    let mut cv = Canvas::new(360, 760);
+    let hits = draw(&mut cv, "phone", &s, "");
+    assert!(!hits.iter().any(|h| h.input == "touch:reel"));
+    assert!(hits.iter().any(|h| h.input == "touch:ride"));
+}
+
+#[test]
+fn small_activities_pair_up_side_by_side() {
+    let placed = hand::layout(&shaped(), 360, 760);
+    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
+    // The music and the message are small: they share one row.
+    assert_eq!(r("music").y, r("arun").y);
+    assert!(r("music").w < 200 && r("shoe").w > 300);
+    for (_, a) in &placed {
+        assert!(a.y >= 0 && a.y + a.h <= 760);
     }
 }
 

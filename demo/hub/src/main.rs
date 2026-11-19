@@ -15,6 +15,7 @@ mod hub;
 mod moment;
 mod pairing;
 mod replay;
+mod space;
 
 use fabric_link::{Msg, recv};
 use fabric_secure::{Keypair, accept, keyring};
@@ -43,13 +44,13 @@ fn main() -> std::io::Result<()> {
     pairing::serve(&pair_at, keys.clone(), me.clone())?;
     println!("pairing by code on {pair_at}");
     let hub = Arc::new(Hub::new(moment::Moment::default()));
-    // Recorded inputs to replay for a demo (FABRIC_SCENE: cab-ride or evening). A real hub
+    // Recorded inputs to replay for a demo (FABRIC_SCENE: cab-ride, evening or morning). A real hub
     // replays nothing unless asked.
     let scene = std::env::var("FABRIC_SCENE").unwrap_or_else(|_| "none".into());
     if scene != "none" {
         let events = replay::scene(&scene).ok_or_else(|| {
             std::io::Error::other(format!(
-                "no recorded scene {scene}; try cab-ride or evening"
+                "no recorded scene {scene}; try cab-ride, evening or morning"
             ))
         })?;
         let player = hub.clone();

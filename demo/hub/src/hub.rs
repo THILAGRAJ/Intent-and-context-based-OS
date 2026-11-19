@@ -194,7 +194,7 @@ impl Hub {
                 let Some(s) = screens.iter().find(|s| s.device == d.id) else {
                     return true;
                 };
-                send(&mut d.stream, &Msg::Screen(to_link(s, moment, t))).is_ok()
+                send(&mut d.stream, &Msg::Screen(to_link(s, &d.kind, moment, t))).is_ok()
             });
             if g.devices.len() == before {
                 return;
@@ -204,13 +204,21 @@ impl Hub {
 }
 
 /// A composed screen as the link message a device draws from.
-pub fn to_link(s: &compose::Screen, m: &Moment, now: u64) -> Screen {
-    let item = |id: &str, depth: u8, leads_on: Option<&String>| {
-        let t = m
-            .tasks
+pub fn to_link(s: &compose::Screen, kind: &str, m: &Moment, now: u64) -> Screen {
+    let task = |id: &str| {
+        m.tasks
             .iter()
             .find(|t| t.id == id)
-            .expect("composed task exists");
+            .expect("composed task exists")
+    };
+    let all: Vec<&crate::moment::Task> = std::iter::once(s.leader)
+        .chain(s.rest.iter().map(|p| p.task))
+        .map(task)
+        .collect();
+    let share = crate::space::shares(&all, kind, now);
+    let share_of = |id: &str| all.iter().position(|t| t.id == id).map_or(0, |i| share[i]);
+    let item = |id: &str, depth: u8, leads_on: Option<&String>| {
+        let t = task(id);
         Item {
             id: t.id.into(),
             title: t.title.clone(),
@@ -224,6 +232,7 @@ pub fn to_link(s: &compose::Screen, m: &Moment, now: u64) -> Screen {
             depth,
             leads_on: leads_on.cloned().unwrap_or_default(),
             form: t.form.into(),
+            share: share_of(id),
         }
     };
     Screen {
