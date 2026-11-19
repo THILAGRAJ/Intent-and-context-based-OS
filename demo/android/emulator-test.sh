@@ -73,9 +73,18 @@ adb exec-out screencap -p >"$work/phone.png"
 targets() {
     adb logcat -d -s fabric | awk '/targets now:/ { n = 0 } { l[n++] = $0 } END { for (i = 0; i < n; i++) print l[i] }'
 }
+# Fabric must stay on screen: a tap that lands on Android's own buttons would leave it.
+on_screen() {
+    if ! adb shell dumpsys window | grep mCurrentFocus | grep -q dev.fabric.phone; then
+        echo "Fabric is no longer on screen ($1)"
+        adb shell dumpsys window | grep mCurrentFocus || true
+        exit 1
+    fi
+}
 # Wait up to $2 seconds until something is (or with $3 = gone, is no longer) on screen.
 until_shown() {
     for _ in $(seq "$2"); do
+        on_screen "waiting for $1"
         if targets | grep -q " target $1 "; then
             [ "${3:-}" = gone ] || return 0
         elif [ "${3:-}" = gone ]; then
@@ -96,6 +105,8 @@ tap() {
     fi
     echo "tap $1 at $at"
     adb shell input tap $at
+    sleep 1
+    on_screen "after tapping $1"
 }
 tap act:shoe:Buy # buy the shoes: Fabric asks first, showing the price
 sleep 5
