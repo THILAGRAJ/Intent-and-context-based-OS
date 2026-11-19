@@ -292,8 +292,12 @@ pub fn prompt(cv: &mut Canvas, lines: &[String], typed: &str) -> Vec<Hit> {
     let mut y = cv.h / 5;
     for (i, l) in lines.iter().enumerate() {
         let f = if i == 0 { &tf } else { &bf };
-        f.draw(cv, pad, y, &f.fit(l, w), if i == 0 { FG } else { DIM }, 255);
-        y += f.line_height() + 6;
+        // Setup text must be read in full on a narrow phone, so it wraps instead of being cut.
+        for part in f.wrap(l, w) {
+            f.draw(cv, pad, y, &part, if i == 0 { FG } else { DIM }, 255);
+            y += f.line_height() + 2;
+        }
+        y += 8;
     }
     ask_bar(cv, pad, cv.h - pad - 44, w, typed, &mut hits);
     hits
