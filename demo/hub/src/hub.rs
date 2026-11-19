@@ -207,13 +207,24 @@ impl Hub {
     }
 }
 
+/// Pictures one device is sent at most, which bounds the memory they take there.
+const MAX_IMAGES: usize = 32;
+
 /// Send a device the pictures on `screen` it does not have yet.
 fn send_images(d: &mut Device, screen: &Screen) -> std::io::Result<()> {
     for i in std::iter::once(&screen.leader).chain(&screen.rest) {
-        if i.image.is_empty() || i.share == 0 || d.images.contains(&i.image) {
+        // A device holds a bounded number of pictures; past that, activities show without.
+        if i.image.is_empty()
+            || i.share == 0
+            || d.images.contains(&i.image)
+            || d.images.len() >= MAX_IMAGES
+        {
             continue;
         }
-        if let Some(data) = crate::images::get(&i.image) {
+        // A picture too large for one frame is left out; the screen still shows.
+        if let Some(data) =
+            crate::images::get(&i.image).filter(|d| d.len() + 64 < fabric_link::MAX_FRAME)
+        {
             send(
                 &mut d.stream,
                 &Msg::Image {
