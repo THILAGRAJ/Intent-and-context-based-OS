@@ -12,7 +12,7 @@ The app shows Fabric's screens only when it is connected to a hub, which is the 
 
 ## Try it in an emulator on your computer
 
-This works on a Mac or a Linux computer. On Windows, see the note at the end.
+This works on a Mac or a Linux computer (not Windows yet; see the note at the end).
 
 **1. Install Android Studio.** Download it from https://developer.android.com/studio and install it with its normal settings. It includes the Android emulator and a tool called `adb` that talks to it.
 
@@ -55,7 +55,7 @@ When you see `ok`, the app is showing Fabric on the pretend phone.
 
 **6. Play with it.** Tap a task to make it the focus. Tap **Ask or say something** at the bottom, type "read my update" and press Enter. The screen changes over the next minutes as the recorded ride goes on. When you are done, press **Ctrl+C** in the Terminal window to stop the hub.
 
-**Windows:** Fabric's hub needs Linux or macOS. Install Ubuntu from the Microsoft Store (WSL) and do steps 4 and 5 there. Keep Android Studio and the emulator on Windows, and in Ubuntu run `alias adb=adb.exe` before step 5 so the script can reach the emulator.
+**Windows:** the hub does not run on Windows yet, and the usual workarounds (WSL) do not let the emulator reach it reliably. On a Windows computer, use the picture GitHub takes on every build (the `phone.png` link above), or try it on a Mac or Linux computer.
 
 ## On the real Nokia 5.4
 
