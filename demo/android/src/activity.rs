@@ -2,7 +2,7 @@
 //! queue it hands over, and run the shared device core on its own thread. Only Android's
 //! stable NDK C API is used (libandroid, liblog).
 
-use crate::{adopt_keys, rgbx, settings};
+use crate::{adopt_keys, key_text, rgbx, settings};
 use fabric_device::{App, Display, Event, Fit, Link, Pairing, connect_forever};
 use fabric_render::{canvas::Canvas, logical_size};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -64,8 +64,11 @@ struct Buffer {
 }
 
 const RGBX_8888: i32 = 2;
+const KEY: i32 = 1;
 const MOTION: i32 = 2;
 const ACTION_DOWN: i32 = 0;
+const META_SHIFT_ON: i32 = 1;
+const SHOW_IMPLICIT: u32 = 1;
 
 type InputCb = Option<extern "C" fn(c_int, c_int, *mut c_void) -> c_int>;
 
@@ -92,6 +95,11 @@ unsafe extern "C" {
     fn AMotionEvent_getAction(e: *const c_void) -> i32;
     fn AMotionEvent_getX(e: *const c_void, pointer: usize) -> f32;
     fn AMotionEvent_getY(e: *const c_void, pointer: usize) -> f32;
+    fn AKeyEvent_getAction(e: *const c_void) -> i32;
+    fn AKeyEvent_getKeyCode(e: *const c_void) -> i32;
+    fn AKeyEvent_getMetaState(e: *const c_void) -> i32;
+    fn ANativeActivity_showSoftInput(a: *mut ANativeActivity, flags: u32);
+    fn ANativeActivity_hideSoftInput(a: *mut ANativeActivity, flags: u32);
 }
 
 #[link(name = "log")]
@@ -113,7 +121,18 @@ unsafe impl Send for Win {}
 static WINDOW: Mutex<Option<Win>> = Mutex::new(None);
 /// Android asked for the window to be drawn again (a new or resized window).
 static REDRAW: AtomicBool = AtomicBool::new(false);
-static TOUCHES: Mutex<Option<Sender<(i32, i32)>>> = Mutex::new(None);
+static INPUTS: Mutex<Option<Sender<Raw>>> = Mutex::new(None);
+/// The live activity, for the on-screen keyboard; None once Android destroys it.
+struct Act(*mut ANativeActivity);
+// SAFETY: the keyboard calls may come from any thread (NDK docs); access is serialised.
+unsafe impl Send for Act {}
+static ACTIVITY: Mutex<Option<Act>> = Mutex::new(None);
+
+/// Input as Android gives it: a touch in window pixels, or a key's text.
+enum Raw {
+    Touch(i32, i32),
+    Key(String),
+}
 static START: Once = Once::new();
 
 /// Called by NativeActivity on the main thread, again whenever Android recreates the
@@ -136,6 +155,8 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
     cb.on_native_window_destroyed = Some(window_destroyed);
     cb.on_input_queue_created = Some(queue_created);
     cb.on_input_queue_destroyed = Some(queue_destroyed);
+    cb.on_destroy = Some(destroyed);
+    *ACTIVITY.lock().unwrap() = Some(Act(activity));
     // SAFETY: a non-null path from NativeActivity is a valid C string.
     let path = |p: *const c_char| {
         (!p.is_null())
@@ -171,15 +192,15 @@ fn run(shared: PathBuf, private: PathBuf) {
         std::thread::sleep(Duration::from_secs(5));
     };
     log(&format!("Fabric phone: hub {hub}"));
-    let (touch_tx, touches) = channel();
-    *TOUCHES.lock().unwrap() = Some(touch_tx);
+    let (input_tx, inputs) = channel();
+    *INPUTS.lock().unwrap() = Some(input_tx);
     let (tx, rx) = channel();
     let link = Link::default();
     connect_forever(hub, pairing, "phone".into(), link.clone(), tx);
     let mut window = Window {
         logical: logical_size("phone"),
         fit: None,
-        touches,
+        inputs,
         last: None,
     };
     App::new("phone".into()).run(&mut window, &link, &rx);
@@ -188,7 +209,7 @@ fn run(shared: PathBuf, private: PathBuf) {
 struct Window {
     logical: (i32, i32),
     fit: Option<Fit>,
-    touches: Receiver<(i32, i32)>,
+    inputs: Receiver<Raw>,
     /// The last frame shown, drawn again when Android hands over a new window.
     last: Option<Canvas>,
 }
@@ -242,11 +263,35 @@ impl Display for Window {
             self.present(&f);
         }
         loop {
-            let (x, y) = self.touches.try_recv().ok()?;
-            if let Some((lx, ly)) = self.fit.as_ref()?.to_logical(x, y) {
-                return Some(Event::Touch(lx, ly));
+            match self.inputs.try_recv().ok()? {
+                Raw::Key(k) => return Some(Event::Key(k)),
+                Raw::Touch(x, y) => {
+                    if let Some((lx, ly)) = self.fit.as_ref().and_then(|f| f.to_logical(x, y)) {
+                        return Some(Event::Touch(lx, ly));
+                    }
+                }
             }
         }
+    }
+
+    fn keyboard(&mut self, show: bool) {
+        if let Some(Act(a)) = ACTIVITY.lock().unwrap().as_ref() {
+            // SAFETY: the activity is live while it is in ACTIVITY (cleared in `destroyed`).
+            unsafe {
+                if show {
+                    ANativeActivity_showSoftInput(*a, SHOW_IMPLICIT);
+                } else {
+                    ANativeActivity_hideSoftInput(*a, 0);
+                }
+            }
+        }
+    }
+}
+
+extern "C" fn destroyed(a: *mut ANativeActivity) {
+    let mut g = ACTIVITY.lock().unwrap();
+    if g.as_ref().is_some_and(|Act(p)| *p == a) {
+        *g = None;
     }
 }
 
@@ -277,7 +322,7 @@ extern "C" fn queue_destroyed(_: *mut ANativeActivity, q: *mut c_void) {
     unsafe { AInputQueue_detachLooper(q) };
 }
 
-/// Input is ready on the main thread. Touch-downs go to the core (in window pixels); every
+/// Input is ready on the main thread. Touch-downs and typed keys go to the core; every
 /// other event, such as the back button, is left to Android.
 extern "C" fn input_ready(_fd: c_int, _events: c_int, q: *mut c_void) -> c_int {
     let mut e = null_mut();
@@ -286,16 +331,21 @@ extern "C" fn input_ready(_fd: c_int, _events: c_int, q: *mut c_void) -> c_int {
         if unsafe { AInputQueue_preDispatchEvent(q, e) } != 0 {
             continue;
         }
-        let touch = unsafe {
-            AInputEvent_getType(e) == MOTION && AMotionEvent_getAction(e) & 0xff == ACTION_DOWN
-        };
-        if touch {
+        let kind = unsafe { AInputEvent_getType(e) };
+        let raw = if kind == MOTION && unsafe { AMotionEvent_getAction(e) } & 0xff == ACTION_DOWN {
             let at = unsafe { (AMotionEvent_getX(e, 0), AMotionEvent_getY(e, 0)) };
-            if let Some(tx) = TOUCHES.lock().unwrap().as_ref() {
-                let _ = tx.send((at.0 as i32, at.1 as i32));
-            }
+            Some(Raw::Touch(at.0 as i32, at.1 as i32))
+        } else if kind == KEY && unsafe { AKeyEvent_getAction(e) } == ACTION_DOWN {
+            let shift = unsafe { AKeyEvent_getMetaState(e) } & META_SHIFT_ON != 0;
+            key_text(unsafe { AKeyEvent_getKeyCode(e) }, shift).map(Raw::Key)
+        } else {
+            None
+        };
+        let handled = raw.is_some();
+        if let (Some(r), Some(tx)) = (raw, INPUTS.lock().unwrap().as_ref()) {
+            let _ = tx.send(r);
         }
-        unsafe { AInputQueue_finishEvent(q, e, c_int::from(touch)) };
+        unsafe { AInputQueue_finishEvent(q, e, c_int::from(handled)) };
     }
     1
 }

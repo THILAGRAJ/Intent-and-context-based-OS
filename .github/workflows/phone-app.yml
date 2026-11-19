@@ -1,0 +1,42 @@
+name: phone-app
+# Builds the Fabric Android app from master and publishes it as the "phone-app" release, so
+# it can be downloaded straight onto the phone:
+# https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk
+on:
+  push:
+    branches: [master]
+    paths: ["demo/**", ".github/workflows/phone-app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: phone-app
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+          targets: aarch64-linux-android
+      # The signing key comes only from repository secrets (never a cache, which pull
+      # requests can read). Without them each build gets a one-off key, and installing it
+      # over an older build needs an uninstall first.
+      - env:
+          KEYSTORE: ${{ secrets.FABRIC_APK_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            mkdir -p ~/.android && printf '%s' "$KEYSTORE" | base64 -d > ~/.android/fabric.keystore
+          else
+            echo "::warning::FABRIC_APK_KEYSTORE secret missing: one-off signing key for this build"
+          fi
+      - env:
+          FABRIC_APK_PASS: ${{ secrets.FABRIC_APK_KEYSTORE_PASS }}
+        run: demo/android/build-apk.sh
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete phone-app --yes --cleanup-tag || true
+          gh release create phone-app target/android/fabric.apk --prerelease \
+            --target "$GITHUB_SHA" --title "Fabric phone app" \
+            --notes "Fabric for Android phones (built from ${GITHUB_SHA::7}). Install fabric.apk on the phone; see demo/README.md for pairing it with the hub."

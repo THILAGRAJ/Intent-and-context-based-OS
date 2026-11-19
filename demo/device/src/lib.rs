@@ -14,7 +14,7 @@ pub mod sim;
 pub use display::{Display, Fit, Native};
 use fabric_link::{Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
-use fabric_render::{Hit, draw, logical_size};
+use fabric_render::{ASK, Hit, draw, logical_size};
 use fabric_secure::{Keypair, SecureWriter, connect, keyring};
 pub use sim::{Event, Sim};
 use std::net::TcpStream;
@@ -113,6 +113,8 @@ pub struct App {
     /// then are already drawn.
     received: Instant,
     drawn_secs: u32,
+    /// The on-screen keyboard should open (true) or close (false).
+    keyboard: Option<bool>,
 }
 
 impl App {
@@ -131,6 +133,7 @@ impl App {
             dirty: true,
             received: Instant::now(),
             drawn_secs: 0,
+            keyboard: None,
         }
     }
 
@@ -146,6 +149,9 @@ impl App {
                 {
                     let _ = send(s, &Msg::Input { text });
                 }
+            }
+            if let Some(show) = self.keyboard.take() {
+                screen.keyboard(show);
             }
             if let Some(out) = self.next_frame(Instant::now()) {
                 screen.present(&out);
@@ -198,15 +204,23 @@ impl App {
         match e {
             Event::Touch(x, y) => {
                 self.ripple = Some((x, y, Instant::now()));
-                self.hits
+                let input = self
+                    .hits
                     .iter()
                     .rev()
                     .find(|h| h.contains(x, y))
-                    .map(|h| h.input.clone())
+                    .map(|h| h.input.clone());
+                // Tapping Ask opens the keyboard; it is not an input for the hub.
+                if input.as_deref() == Some(ASK) {
+                    self.keyboard = Some(true);
+                    return None;
+                }
+                input
             }
             Event::Key(k) => {
                 let out = match k.as_str() {
                     "Enter" => {
+                        self.keyboard = Some(false);
                         Some(std::mem::take(&mut self.typed)).filter(|t| !t.trim().is_empty())
                     }
                     "Backspace" => {

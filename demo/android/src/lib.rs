@@ -26,6 +26,29 @@ pub fn rgbx(p: u32) -> u32 {
     0xff00_0000 | (p & 0xff) << 16 | (p & 0xff00) | (p >> 16) & 0xff
 }
 
+/// The text of an Android key press (`AKEYCODE_*`), as the device core names keys:
+/// letters, digits, a few marks, "Enter" and "Backspace". Others are left to Android.
+pub fn key_text(code: i32, shift: bool) -> Option<String> {
+    let c = match code {
+        7..=16 => (b'0' + (code - 7) as u8) as char,
+        29..=54 => {
+            let c = (b'a' + (code - 29) as u8) as char;
+            if shift { c.to_ascii_uppercase() } else { c }
+        }
+        55 => ',',
+        56 => '.',
+        62 => ' ',
+        69 => '-',
+        75 => '\'',
+        76 => '/',
+        77 => '@',
+        66 => return Some("Enter".into()),
+        67 => return Some("Backspace".into()),
+        _ => return None,
+    };
+    Some(c.to_string())
+}
+
 /// The private pairing folder and the hub's address. `shared` is the folder the person
 /// pushes settings into, `private` the app's own folder.
 pub fn settings(shared: &Path, private: &Path) -> (PathBuf, String) {
@@ -74,6 +97,17 @@ pub fn adopt_keys(shared: &Path, private: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_become_text() {
+        assert_eq!(key_text(29, false).as_deref(), Some("a"));
+        assert_eq!(key_text(54, true).as_deref(), Some("Z"));
+        assert_eq!(key_text(7, false).as_deref(), Some("0"));
+        assert_eq!(key_text(62, false).as_deref(), Some(" "));
+        assert_eq!(key_text(66, false).as_deref(), Some("Enter"));
+        assert_eq!(key_text(67, false).as_deref(), Some("Backspace"));
+        assert_eq!(key_text(4, false), None, "back stays with Android");
+    }
 
     #[test]
     fn pixels_are_reordered_for_the_window() {

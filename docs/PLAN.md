@@ -16,7 +16,7 @@ Before the deeper from-scratch work, Fabric is shown working end to end with exi
 
 | Device | Suggested hardware | Fabric image | Known limits |
 | --- | --- | --- | --- |
-| Phone | Nokia 5.4 (the person's phone; bootloader locked) | The Fabric Android app: a NativeActivity shell around the shared Rust core, full screen, touch, secure link over Wi-Fi | Android stays underneath, so its notifications and system bars can still appear; typed words come later (touch first). Later, on an unlockable phone (OnePlus 6/6T), the wiped-phone image in `images/` |
+| Phone | Nokia 5.4 (the person's phone; bootloader locked) | The Fabric Android app: a NativeActivity shell around the shared Rust core, full screen, touch, secure link over Wi-Fi | Android stays underneath, so its notifications and system bars can still appear. Later, on an unlockable phone (OnePlus 6/6T), the wiped-phone image in `images/` |
 | Laptop | Any x86 laptop | Same minimal Linux image as the hub, DRM/KMS display, keyboard and touchpad through evdev | Fingerprint readers and some Wi-Fi chips may need extra firmware |
 | TV | Raspberry Pi 5 or a mini PC on HDMI; the TV is only a display | Same image; HDMI-CEC for the TV remote later | Hardware video decoding comes later |
 | Watch | PineTime (nRF52, fully open) | Rust `no_std` Fabric firmware, linked to the phone or hub over Bluetooth LE; draws a reduced screen | Small screen and memory, so the hub sends a compact watch screen. An AsteroidOS-capable watch is a fallback |
@@ -36,7 +36,7 @@ Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA,
 | Secure link (done) | Devices are paired with the hub; every link is authenticated and encrypted (Noise IK over X25519, ChaCha20-Poly1305 and SHA-256) before any Fabric message crosses it |
 | D8 Actions with confirmation (done) | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
 | D9 Context replay and scene checks (done) | Nothing about the screens is scripted or pre-built. A replay feeds the hub only recorded inputs (time, place, messages, app data, the person's touches), and Fabric's engine decides and composes every screen live, as it does on real devices. Tests check that the engine's decisions are sensible for the context: one clear leader per device, interruptions wait for a natural break, urgent things break through, nothing goes missing. Any engine gap the checks find is fixed in the engine, never by special-casing a scene |
-| D9a Phone app on Android (in progress) | The Nokia 5.4 cannot run a Fabric image, so the phone runs Fabric as a thin Android app around the shared device core: full-screen frames, touch, and the secure link with pairing. CI builds the APK. Typed words through the on-screen keyboard follow |
+| D9a Phone app on Android (done, first run on the Nokia pending) | The Nokia 5.4 cannot run a Fabric image, so the phone runs Fabric as a thin Android app around the shared device core: full-screen frames, touch, typing through the on-screen keyboard, and the secure link with pairing. Every change to master publishes the APK as a GitHub release |
 | D10 AI composer (optional) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
 
 After the demo, the phases below (P0 to P9) follow, each split into mini-stages of the same size.
