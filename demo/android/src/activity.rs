@@ -9,7 +9,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs;
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
@@ -120,6 +120,9 @@ struct Win(*mut c_void);
 // SAFETY: an ANativeWindow may be used from any thread; access is serialised by WINDOW.
 unsafe impl Send for Win {}
 static WINDOW: Mutex<Option<Win>> = Mutex::new(None);
+/// The bottom of the part of the window not covered by Android's navigation bar, in
+/// window pixels; 0 until Android says. Fabric draws and takes touches only above it.
+static CONTENT_BOTTOM: AtomicI32 = AtomicI32::new(0);
 /// Android asked for the window to be drawn again (a new or resized window).
 static REDRAW: AtomicBool = AtomicBool::new(false);
 static INPUTS: Mutex<Option<Sender<Raw>>> = Mutex::new(None);
@@ -157,6 +160,7 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
     cb.on_input_queue_created = Some(queue_created);
     cb.on_input_queue_destroyed = Some(queue_destroyed);
     cb.on_destroy = Some(destroyed);
+    cb.on_content_rect_changed = Some(content_rect);
     *ACTIVITY.lock().unwrap() = Some(Act(activity));
     // SAFETY: a non-null path from NativeActivity is a valid C string.
     let path = |p: *const c_char| {
@@ -179,7 +183,8 @@ fn run(shared: PathBuf, private: PathBuf) {
     *INPUTS.lock().unwrap() = Some(input_tx);
     // Draw at the panel's own density and shape, so text is sharp and nothing is
     // stretched: a logical screen about 390 wide, at 1 to 3 device pixels per point.
-    let (logical, scale) = layout(panel_size());
+    let panel = panel_size();
+    let (logical, scale) = layout(panel);
     log(&format!("screen {}x{} at {scale}x", logical.0, logical.1));
     let mut window = Window {
         scale,
@@ -187,6 +192,7 @@ fn run(shared: PathBuf, private: PathBuf) {
         inputs,
         last: None,
         targets: vec![],
+        height: panel.map(|p| p.1),
     };
     let mut app = App::with_size("phone".into(), logical, scale);
     let ask = [
@@ -248,13 +254,23 @@ fn run(shared: PathBuf, private: PathBuf) {
 /// The panel size once Android has given the app its window (waits up to 3 seconds).
 fn panel_size() -> Option<(i32, i32)> {
     for _ in 0..30 {
-        if let Some(Win(w)) = WINDOW.lock().unwrap().as_ref() {
+        let g = WINDOW.lock().unwrap();
+        if let Some(Win(w)) = g.as_ref() {
             // SAFETY: `w` stays valid while WINDOW's lock is held (see `window_destroyed`).
             let p = unsafe { (ANativeWindow_getWidth(*w), ANativeWindow_getHeight(*w)) };
             if p.0 > 0 && p.1 > 0 {
-                return Some(p);
+                drop(g);
+                // Give Android a moment to say where its navigation bar is.
+                for _ in 0..10 {
+                    if CONTENT_BOTTOM.load(Ordering::SeqCst) > 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                return Some(usable(p));
             }
         }
+        drop(g);
         std::thread::sleep(Duration::from_millis(100));
     }
     None
@@ -278,6 +294,8 @@ struct Window {
     last: Option<Canvas>,
     /// The tappable places last written to the log.
     targets: Vec<Hit>,
+    /// The usable height (above the navigation bar) when the app started.
+    height: Option<i32>,
 }
 
 impl Display for Window {
@@ -307,6 +325,11 @@ impl Display for Window {
         if panel.0 <= 0 || panel.1 <= 0 {
             return;
         }
+        // Keep clear of the navigation bar, so the bottom row (Ask) stays touchable. The
+        // height is fixed at start: the on-screen keyboard also shrinks the content rect,
+        // and the screen must not shrink with it.
+        let height = *self.height.get_or_insert_with(|| usable(panel).1);
+        let panel = (panel.0, panel.1.min(height));
         let size = (frame.w, frame.h);
         if self.fit.as_ref().map(|f| (f.panel, f.logical)) != Some((panel, size)) {
             self.fit = Some(Fit::new(size, panel));
@@ -335,6 +358,14 @@ impl Display for Window {
                 *d = rgbx(*s);
             }
         });
+        // Under the navigation bar: plain black, never stale pixels.
+        for y in fit.panel.1..b.height {
+            // SAFETY: as above, row `y` of the locked buffer.
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(bits.add((y * b.stride) as usize), b.width as usize)
+            };
+            dst.fill(rgbx(0));
+        }
         // SAFETY: the buffer was locked above.
         unsafe { ANativeWindow_unlockAndPost(w) };
     }
@@ -383,6 +414,33 @@ extern "C" fn window_created(_: *mut ANativeActivity, w: *mut c_void) {
     unsafe { ANativeWindow_setBuffersGeometry(w, 0, 0, RGBX_8888) };
     *WINDOW.lock().unwrap() = Some(Win(w));
     REDRAW.store(true, Ordering::SeqCst);
+}
+
+/// Android's `ARect`: the visible part of the window.
+#[repr(C)]
+struct ARect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+extern "C" fn content_rect(_: *mut ANativeActivity, r: *const c_void) {
+    // SAFETY: Android passes a valid ARect for the duration of the call.
+    if let Some(r) = unsafe { r.cast::<ARect>().as_ref() } {
+        CONTENT_BOTTOM.store(r.bottom, Ordering::SeqCst);
+        REDRAW.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The panel Fabric may use: the window minus the navigation bar at the bottom.
+fn usable(panel: (i32, i32)) -> (i32, i32) {
+    let bottom = CONTENT_BOTTOM.load(Ordering::SeqCst);
+    if bottom > panel.1 / 2 && bottom < panel.1 {
+        (panel.0, bottom)
+    } else {
+        panel
+    }
 }
 
 extern "C" fn window_redraw(_: *mut ANativeActivity, _: *mut c_void) {
