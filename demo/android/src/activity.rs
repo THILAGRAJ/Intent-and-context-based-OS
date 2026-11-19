@@ -4,7 +4,7 @@
 
 use crate::{adopt_keys, key_text, rgbx, settings};
 use fabric_device::{App, Display, Event, Fit, Link, Pairing, connect_forever};
-use fabric_render::{canvas::Canvas, logical_size};
+use fabric_render::{Hit, canvas::Canvas, logical_size};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs;
 use std::path::PathBuf;
@@ -182,6 +182,7 @@ fn run(shared: PathBuf, private: PathBuf) {
         fit: None,
         inputs,
         last: None,
+        targets: vec![],
     };
     let mut app = App::new("phone".into());
     let ask = [
@@ -219,7 +220,10 @@ fn run(shared: PathBuf, private: PathBuf) {
                     checked = None;
                 }
                 Err(e) => {
-                    log(&format!("pairing by code failed: {e}"));
+                    log(&format!(
+                        "pairing by code failed ({} characters typed): {e}",
+                        text.chars().count()
+                    ));
                     let e = format!("That did not work: {e}");
                     let mut lines = vec![e.as_str()];
                     lines.extend_from_slice(&ask);
@@ -243,9 +247,26 @@ struct Window {
     inputs: Receiver<Raw>,
     /// The last frame shown, drawn again when Android hands over a new window.
     last: Option<Canvas>,
+    /// The tappable places last written to the log.
+    targets: Vec<Hit>,
 }
 
 impl Display for Window {
+    /// Log where each tappable place is on the panel, so the emulator test can touch the
+    /// screen like a person (`adb shell input tap`). Only ids and positions, no content.
+    fn targets(&mut self, hits: &[Hit]) {
+        let Some(fit) = &self.fit else { return };
+        if hits == self.targets.as_slice() {
+            return;
+        }
+        self.targets = hits.to_vec();
+        log("targets now:");
+        for h in hits {
+            let (x, y) = fit.to_panel(h.x + h.w / 2, h.y + h.h / 2);
+            log(&format!("target {} {x} {y}", h.input));
+        }
+    }
+
     fn present(&mut self, frame: &Canvas) {
         self.last = Some(frame.clone());
         let g = WINDOW.lock().unwrap();

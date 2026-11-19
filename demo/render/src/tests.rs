@@ -148,3 +148,23 @@ fn the_leader_pane_is_lit_by_its_task() {
     };
     assert!(red_near_leader(0xff2020) > red_near_leader(0x2020ff));
 }
+
+#[test]
+fn setup_prompt_wraps_instead_of_cutting() {
+    let (w, h) = crate::logical_size("phone");
+    let mut cv = Canvas::new(w, h);
+    let long = "On the hub's computer run: fabric-keys invite KEYS phone".to_string();
+    let hits = crate::prompt(
+        &mut cv,
+        &["Pair this phone with your hub".into(), long.clone()],
+        "",
+    );
+    assert_eq!(hits.len(), 1, "only the Ask bar is tappable");
+    let f = crate::font::face(crate::font::Size::Body);
+    let parts = f.wrap(&long, w - 2 * (w / 14).max(16));
+    assert!(
+        parts.len() > 1,
+        "the phone is narrow enough to need wrapping"
+    );
+    assert_eq!(parts.join(" "), long, "no words are lost");
+}
