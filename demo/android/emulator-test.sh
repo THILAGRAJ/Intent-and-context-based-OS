@@ -23,6 +23,12 @@ trap 'kill $hub 2>/dev/null || true' EXIT
 adb install -r "${FABRIC_APK:-$root/target/android/fabric.apk}"
 adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity
 files=/sdcard/Android/data/dev.fabric.phone/files
+# Since Android 11 the adb shell may not write into another app's folder. Emulators let
+# adb run as root, which can; on a phone without root this is skipped.
+if adb root 2>/dev/null | grep -qv "cannot"; then
+    sleep 2
+    adb wait-for-device
+fi
 printf '%s\n' "${FABRIC_TEST_HUB:-10.0.2.2:7879}" >"$work/hub"
 adb shell mkdir -p "$files"
 adb push "$work/hub" "$files/hub"
