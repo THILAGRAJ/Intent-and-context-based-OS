@@ -13,6 +13,8 @@ chacha20poly1305 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
 getrandom = "0.2"
+# Pairing by a short code: SPAKE2 over ristretto255 (the same audited curve library).
+curve25519-dalek = { version = "4", features = ["digest"] }
 
 [dev-dependencies]
 # An independent Noise implementation, to check ours against it byte for byte.

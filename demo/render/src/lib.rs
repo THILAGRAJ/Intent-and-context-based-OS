@@ -280,6 +280,25 @@ fn wide(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
     hits
 }
 
+/// The device's own setup prompt, shown only before it has a hub (pairing): a few lines
+/// of instructions and the Ask bar to type into. Never used for the moment's content,
+/// which only ever comes from the hub.
+pub fn prompt(cv: &mut Canvas, lines: &[String], typed: &str) -> Vec<Hit> {
+    cv.backdrop(0x5aa9ff);
+    let mut hits = vec![];
+    let pad = (cv.w / 14).max(16);
+    let w = cv.w - 2 * pad;
+    let (tf, bf) = (face(Size::Title), face(Size::Body));
+    let mut y = cv.h / 5;
+    for (i, l) in lines.iter().enumerate() {
+        let f = if i == 0 { &tf } else { &bf };
+        f.draw(cv, pad, y, &f.fit(l, w), if i == 0 { FG } else { DIM }, 255);
+        y += f.line_height() + 6;
+    }
+    ask_bar(cv, pad, cv.h - pad - 44, w, typed, &mut hits);
+    hits
+}
+
 fn ask_bar(cv: &mut Canvas, x: i32, y: i32, w: i32, typed: &str, hits: &mut Vec<Hit>) {
     hits.push(Hit {
         x,

@@ -513,6 +513,18 @@ mod actions {
 }
 
 mod ai {
+    #[test]
+    fn only_this_machine_counts_as_local() {
+        use crate::ai::is_local;
+        assert!(is_local("http://localhost:11434"));
+        assert!(is_local("http://127.0.0.1:11434/x"));
+        assert!(is_local("http://localhost"));
+        assert!(!is_local("http://localhost.example.com"));
+        assert!(!is_local("http://127.0.0.1.example.com:80"));
+        assert!(!is_local("https://localhost"), "https needs no exception");
+        assert!(!is_local("http://example.com/localhost"));
+    }
+
     use crate::ai::{KEEP_SECS, Ollama, leader_for, prompt, validate};
     use crate::compose::{Device, compose};
     use crate::replay::opening;
@@ -623,5 +635,13 @@ mod ai {
             "{c}"
         );
         assert!(c.contains(r#"data-binary = "{\"a\":\"b\\n\"}""#), "{c}");
+    }
+}
+
+mod pairing {
+    #[test]
+    fn pairing_sits_beside_the_link() {
+        assert_eq!(crate::pairing::address("0.0.0.0:7879"), "0.0.0.0:7878");
+        assert_eq!(crate::pairing::address("127.0.0.1:9000"), "127.0.0.1:7878");
     }
 }

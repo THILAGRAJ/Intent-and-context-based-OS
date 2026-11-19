@@ -52,10 +52,15 @@ pub fn key_text(code: i32, shift: bool) -> Option<String> {
 /// The private pairing folder and the hub's address. `shared` is the folder the person
 /// pushes settings into, `private` the app's own folder.
 pub fn settings(shared: &Path, private: &Path) -> (PathBuf, String) {
-    let hub = fs::read_to_string(shared.join("hub"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let read = |p: PathBuf| {
+        fs::read_to_string(p)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    // Pairing by code saves the hub's address privately; a hand-copied one is the fallback.
+    let hub = read(private.join("hub"))
+        .or_else(|| read(shared.join("hub")))
         .unwrap_or_else(|| format!("127.0.0.1:{}", fabric_link::DEFAULT_PORT));
     (private.join("keys"), hub)
 }
@@ -134,6 +139,12 @@ mod tests {
         assert!(hub.starts_with("127.0.0.1:"), "no hub file: this phone");
         fs::write(shared.join("hub"), "192.168.1.20:7879\n").unwrap();
         assert_eq!(settings(&shared, &private).1, "192.168.1.20:7879");
+        fs::write(private.join("hub"), "10.0.0.5:7879").unwrap();
+        assert_eq!(
+            settings(&shared, &private).1,
+            "10.0.0.5:7879",
+            "the address saved by pairing wins"
+        );
     }
 
     #[test]

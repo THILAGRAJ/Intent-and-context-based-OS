@@ -134,6 +134,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "curve25519-dalek-derive",
+ "digest",
  "fiat-crypto",
  "rustc_version",
  "subtle",
@@ -220,6 +221,7 @@ name = "fabric-secure"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "curve25519-dalek",
  "getrandom",
  "hmac",
  "sha2",
