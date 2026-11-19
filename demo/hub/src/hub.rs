@@ -129,6 +129,34 @@ impl Hub {
         Self::refresh(&mut g);
     }
 
+    /// What to ask the AI composer about the moment now: the prompt and the linked kinds.
+    pub fn ai_prompt(&self) -> Option<(String, Vec<String>)> {
+        let g = self.inner.lock().unwrap();
+        let mut kinds: Vec<String> = g.devices.iter().map(|d| d.kind.clone()).collect();
+        kinds.sort();
+        kinds.dedup();
+        if kinds.is_empty() || g.moment.tasks.is_empty() {
+            return None;
+        }
+        Some((crate::ai::prompt(&g.moment, &kinds, now()), kinds))
+    }
+
+    /// The model's answer: used only if it passes the rules, then screens are recomposed.
+    pub fn ai_answer(&self, answer: &str, kinds: &[String]) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let t = now();
+        let Some(s) = crate::ai::validate(answer, &g.moment, kinds, t) else {
+            return false;
+        };
+        let changed = g.moment.suggestion.as_ref().map(|o| &o.leaders) != Some(&s.leaders);
+        if changed && !s.why.is_empty() {
+            g.moment.cause = format!("suggested: {}", s.why);
+        }
+        g.moment.suggestion = Some(s);
+        Self::refresh(&mut g);
+        true
+    }
+
     /// Live facts from an app connection; screens are recomposed if the task is here.
     pub fn apply(&self, u: &crate::apps::Update) {
         let mut g = self.inner.lock().unwrap();

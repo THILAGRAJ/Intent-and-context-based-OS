@@ -4,7 +4,9 @@
 //! - exactly one leader on every device;
 //! - every live task is placed on at least one device (nothing disappears);
 //! - tasks held at the Gate are not shown, only counted;
-//! - a Now-level task leads on every device.
+//! - a Now-level task leads on every device;
+//! - a validated AI suggestion (`ai::leader_for`) may pick a device's leader, never against
+//!   the rules above or the person's own recent touch.
 
 use crate::moment::{Moment, Task};
 
@@ -67,6 +69,8 @@ pub fn compose(moment: &Moment, devices: &[Device], now: u64) -> Vec<Screen> {
         let fitting = || live.iter().copied().filter(|t| t.fits(&d.kind));
         let pick = if top.now_level {
             top
+        } else if let Some(t) = crate::ai::leader_for(moment, &d.kind, now) {
+            t
         } else {
             fitting()
                 .find(|t| leaders.iter().all(|(_, l)| l.id != t.id))
