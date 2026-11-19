@@ -223,7 +223,7 @@ fn send_images(d: &mut Device, screen: &Screen) -> std::io::Result<()> {
         }
         // A picture too large for one frame is left out; the screen still shows.
         if let Some(data) =
-            crate::images::get(&i.image).filter(|d| d.len() + 64 < fabric_link::MAX_FRAME)
+            crate::images::get(&i.image).filter(|d| d.len() + i.image.len() + 64 < fabric_link::MAX_FRAME)
         {
             send(
                 &mut d.stream,
