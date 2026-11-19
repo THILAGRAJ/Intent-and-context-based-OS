@@ -19,7 +19,7 @@ Before the deeper from-scratch work, Fabric is shown working end to end with exi
 | Phone | Nokia 5.4 (the person's phone; bootloader locked) | The Fabric Android app: a NativeActivity shell around the shared Rust core, full screen, touch, secure link over Wi-Fi | Android stays underneath, so its notifications and system bars can still appear. Later, on an unlockable phone (OnePlus 6/6T), the wiped-phone image in `images/` |
 | Laptop | Any x86 laptop | Same minimal Linux image as the hub, DRM/KMS display, keyboard and touchpad through evdev | Fingerprint readers and some Wi-Fi chips may need extra firmware |
 | TV | Raspberry Pi 5 or a mini PC on HDMI; the TV is only a display | Same image; HDMI-CEC for the TV remote later | Hardware video decoding comes later |
-| Watch | PineTime (nRF52, fully open) | Rust `no_std` Fabric firmware, linked to the phone or hub over Bluetooth LE; draws a reduced screen | Small screen and memory, so the hub sends a compact watch screen. An AsteroidOS-capable watch is a fallback |
+| Watch | PineTime (nRF52, fully open) | Rust `no_std` Fabric firmware, linked to the phone or hub over Bluetooth LE; draws a reduced screen | Small screen and memory, so the hub sends a compact watch screen. An AsteroidOS-capable watch is a fallback. Not part of the demo (the person's call, 2026-11-19); the firmware comes in P6 |
 | Hub | CPU-only mini PC | Minimal Linux plus the Fabric hub | None for the demo |
 
 Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA, free), TheMealDB (recipes, free), and mock ride and grocery-delivery services (no free real APIs exist).
@@ -30,7 +30,7 @@ Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA,
 | D2 Moment model and composer (done) | The hub picks one leading task per device and pushes whole screens |
 | D3 Device link and Rust renderer (done) | A `fabric-device` program connects to the hub over Fabric's own link and draws each screen with a Rust software renderer; the simulator only shows its frames. Review follow-ups (Origin check, expired deadlines step aside) |
 | D4 Native display and touch (done) | The renderer draws through DRM/KMS and reads touch through evdev on any Linux machine with a display, so it is ready for the phone |
-| D5 Device images (done, first real-phone boot pending) | Build recipes for the phone, laptop and TV images (one shared Linux base) that boot straight into Fabric and join the hub; watch firmware follows after D9 |
+| D5 Device images (done, first real-phone boot pending) | Build recipes for the phone, laptop and TV images (one shared Linux base) that boot straight into Fabric and join the hub; watch firmware moved to P6 |
 | D6 Screens and motion (done) | Screens have depth, task light, countdown bars and rings, blur-and-refocus transitions, watch and TV layouts, the Gate releasing at a natural break |
 | D7 App connections (done) | Weather, route ETA and recipe data come from the real services; ride and groceries from mocks, each described by an app description |
 | Secure link (done) | Devices are paired with the hub; every link is authenticated and encrypted (Noise IK over X25519, ChaCha20-Poly1305 and SHA-256) before any Fabric message crosses it |

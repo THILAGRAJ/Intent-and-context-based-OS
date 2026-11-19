@@ -11,12 +11,18 @@ ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:?set ANDROID_NDK_HOME}}
 api=26
 tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 jar=$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)/android.jar
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android$api-clang"
-cargo build --release -p fabric-android --target aarch64-linux-android --manifest-path "$root/Cargo.toml"
-
+clang=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang/aarch64-linux-android$api-clang"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$clang/x86_64-linux-android$api-clang"
 out=$root/target/android
-rm -rf "$out" && mkdir -p "$out/apk/lib/arm64-v8a"
-cp "$root/target/aarch64-linux-android/release/libfabric_android.so" "$out/apk/lib/arm64-v8a/"
+rm -rf "$out"
+# arm64 for phones; x86_64 so the app also runs in an Android emulator on a PC.
+for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
+    target=${pair%%:*} abi=${pair#*:}
+    cargo build --release -p fabric-android --target "$target" --manifest-path "$root/Cargo.toml"
+    mkdir -p "$out/apk/lib/$abi"
+    cp "$root/target/$target/release/libfabric_android.so" "$out/apk/lib/$abi/"
+done
 "$tools/aapt2" link -o "$out/unsigned.apk" -I "$jar" --manifest "$here/AndroidManifest.xml" \
     --min-sdk-version "$api" --target-sdk-version 34
 (cd "$out/apk" && zip -q -r "$out/unsigned.apk" lib)

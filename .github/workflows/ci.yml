@@ -27,12 +27,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97.0"
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, x86_64-linux-android
       - run: demo/android/build-apk.sh
-      - uses: actions/upload-artifact@v4
+      # Run it in an Android 11 emulator (the Nokia 5.4's Android) against a real hub.
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          script: demo/android/emulator-test.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: fabric-android
-          path: target/android/fabric.apk
+          path: |
+            target/android/fabric.apk
+            target/emulator/phone.png
+            target/emulator/hub.log
 
   # D5: build every device image; boot the virtual TV and check it joins a hub.
   images:
