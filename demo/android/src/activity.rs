@@ -174,8 +174,9 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
 
 /// The device core: wait for a pairing, link to the hub, show screens, send touches back.
 fn run(shared: PathBuf, private: PathBuf) {
-    let (keys, hub) = settings(&shared, &private);
-    let pairing = loop {
+    let (pairing, hub) = loop {
+        // Read again each time: the hub's address may be pushed after the app started.
+        let (keys, hub) = settings(&shared, &private);
         // A newly pushed pairing replaces the old one, and leaves the shared folder.
         match adopt_keys(&shared, &private) {
             Ok(true) => log("pairing moved into the app's private folder"),
@@ -183,7 +184,7 @@ fn run(shared: PathBuf, private: PathBuf) {
             Err(e) => log(&format!("could not move the pairing: {e}")),
         }
         match Pairing::load(&keys) {
-            Ok(p) => break p,
+            Ok(p) => break (p, hub),
             Err(e) => log(&format!(
                 "{e}; waiting for keys in {}",
                 shared.join("keys").display()
