@@ -4,19 +4,46 @@
 use crate::canvas::Canvas;
 use crate::font::{Face, Size, face_at};
 
+/// Pictures a device has received, by name.
+pub type Images = std::collections::HashMap<String, crate::image::Image>;
+
 pub struct Ui<'a> {
     pub cv: &'a mut Canvas,
     pub s: i32,
     /// Logical size.
     pub w: i32,
     pub h: i32,
+    /// Pictures that can be drawn, if the device has any.
+    pub images: Option<&'a Images>,
+    /// Whether to draw costly effects (glow, blur). A slow device turns them off and
+    /// keeps the same layout, pictures and words.
+    pub effects: bool,
 }
 
 impl<'a> Ui<'a> {
     pub fn new(cv: &'a mut Canvas, s: i32) -> Self {
         let s = s.max(1);
         let (w, h) = (cv.w / s, cv.h / s);
-        Ui { cv, s, w, h }
+        Ui {
+            cv,
+            s,
+            w,
+            h,
+            images: None,
+            effects: true,
+        }
+    }
+
+    /// A picture by name, if the device has it.
+    pub fn image(&self, name: &str) -> Option<&'a crate::image::Image> {
+        self.images.and_then(|m| m.get(name))
+    }
+
+    /// Draw a picture into a logical rectangle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn picture(&mut self, img: &crate::image::Image, x: i32, y: i32, w: i32, h: i32, a: u32) {
+        let s = self.s;
+        self.cv.image(img, x * s, y * s, w * s, h * s, a);
     }
 
     pub fn face(&self, size: Size) -> &'static Face {
@@ -53,6 +80,9 @@ impl<'a> Ui<'a> {
     }
 
     pub fn glow(&mut self, x: f32, y: f32, r: f32, c: u32, a: u32) {
+        if !self.effects {
+            return;
+        }
         let s = self.s as f32;
         self.cv.glow(x * s, y * s, r * s, c, a);
     }

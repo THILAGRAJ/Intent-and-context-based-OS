@@ -14,6 +14,10 @@ fn screen() -> Screen {
             leads_on: String::new(),
             form: "product".into(),
             share: 62,
+            role: 0,
+            near: String::new(),
+            note: "The shoe in this video.".into(),
+            image: "shoe".into(),
         },
         rest: vec![Item {
             id: "ride".into(),
@@ -37,6 +41,10 @@ fn every_message_round_trips() {
         },
         Msg::Welcome { id: 1 << 40 | 7 },
         Msg::Screen(screen()),
+        Msg::Image {
+            name: "shoe".into(),
+            data: vec![1, 2, 3, 250],
+        },
         Msg::Input {
             text: "read my update".into(),
         },

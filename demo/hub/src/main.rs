@@ -12,10 +12,14 @@ mod apps;
 mod compose;
 mod gate;
 mod hub;
+mod images;
 mod moment;
 mod pairing;
 mod replay;
+mod scene;
+mod snapshot;
 mod space;
+mod weave;
 
 use fabric_link::{Msg, recv};
 use fabric_secure::{Keypair, accept, keyring};
@@ -27,6 +31,10 @@ use std::thread;
 use std::time::Duration;
 
 fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "snapshot") {
+        return snapshot::run(&args[1..]);
+    }
     let default = format!("127.0.0.1:{}", fabric_link::DEFAULT_PORT);
     let addr = std::env::var("FABRIC_LINK_ADDR").unwrap_or(default);
     let keys =

@@ -746,3 +746,133 @@ mod space {
         assert!(s[0] > 0, "the leader stays too");
     }
 }
+
+mod scene {
+    use crate::moment::Task;
+    use crate::scene::parts;
+    use crate::weave::notes;
+    use fabric_link::Role;
+
+    const NOW: u64 = 10_000;
+
+    fn task(id: &'static str, form: &'static str) -> Task {
+        let mut t = Task::new(id, id, 0, 3);
+        t.form = form;
+        t
+    }
+
+    fn roles(ts: &[&Task], shares: &[u8]) -> Vec<Option<Role>> {
+        parts(ts, shares, NOW)
+            .into_iter()
+            .map(|p| p.map(|p| p.role))
+            .collect()
+    }
+
+    #[test]
+    fn the_leader_is_the_stage_and_each_other_takes_a_fitting_form() {
+        let (lead, big, small, music) = (
+            task("ride", "trip"),
+            task("standup", "agenda"),
+            task("weather", "info"),
+            task("music", "audio"),
+        );
+        let hidden = task("feed", "social");
+        let r = roles(&[&lead, &big, &small, &music, &hidden], &[50, 30, 8, 12, 0]);
+        assert_eq!(
+            r,
+            vec![
+                Some(Role::Stage),
+                Some(Role::Block),
+                Some(Role::Glance),
+                Some(Role::Ambient),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn what_needs_an_answer_or_runs_out_soon_stays_readable() {
+        let lead = task("reel", "media");
+        let mut ask = task(crate::actions::CONFIRM, "");
+        ask.actions = vec!["Confirm", "Cancel"];
+        let mut soon = task("shoe", "product");
+        soon.due_in(NOW, 120);
+        let r = roles(&[&lead, &ask, &soon], &[60, 7, 7]);
+        assert_eq!(r[1], Some(Role::Block), "facts and buttons stay clear");
+        assert_eq!(
+            r[2],
+            Some(Role::Line),
+            "a near deadline is not a mere glance"
+        );
+    }
+
+    #[test]
+    fn what_the_stage_features_joins_it_with_a_line_saying_so() {
+        let mut reel = task("reel", "media");
+        reel.mentions = vec!["feather-run-3"];
+        let mut shoe = task("shoe", "product");
+        shoe.about = vec!["feather-run-3"];
+        shoe.keywords = vec!["shoe"];
+        let p = parts(&[&reel, &shoe], &[70, 30], NOW);
+        assert_eq!(p[1].as_ref().unwrap().near, Some("reel"));
+        let n = notes(&[&reel, &shoe], NOW);
+        assert_eq!(n["shoe"], "The shoe in this video.");
+        // Once bought, it no longer joins the video.
+        shoe.done_at = Some(NOW);
+        assert_eq!(
+            parts(&[&reel, &shoe], &[70, 30], NOW)[1]
+                .as_ref()
+                .unwrap()
+                .near,
+            None
+        );
+        assert!(!notes(&[&reel, &shoe], NOW).contains_key("shoe"));
+    }
+
+    #[test]
+    fn lines_follow_the_moment() {
+        let mut reel = task("reel", "media");
+        reel.title = "10K pacing".into();
+        reel.last_touch = Some(NOW - 10);
+        let music = task("music", "audio");
+        let n = notes(&[&reel, &music], NOW);
+        assert_eq!(n["music"], "Lowered while 10K pacing plays");
+        // When something else leads, the video waits and the music is left alone.
+        let mut ride = task("ride", "trip");
+        ride.due_in(NOW, 600);
+        let mut standup = task("standup", "agenda");
+        standup.due_in(NOW, 1080);
+        let n = notes(&[&ride, &reel, &music, &standup], NOW);
+        assert_eq!(n["reel"], "Paused where you left it, kept for later");
+        assert!(!n.contains_key("music"));
+        assert_eq!(n["standup"], "You arrive 8 min before it starts");
+    }
+
+    #[test]
+    fn every_scene_moment_has_one_stage_and_sends_its_pictures_once() {
+        use crate::compose::{Device, compose};
+        let d = [Device {
+            id: 1,
+            kind: "phone".into(),
+        }];
+        let m = crate::replay::opening("morning", NOW);
+        let s = compose(&m, &d, NOW);
+        let screen = crate::hub::to_link(&s[0], "phone", &m, NOW);
+        let all: Vec<_> = std::iter::once(&screen.leader)
+            .chain(&screen.rest)
+            .collect();
+        let stages = all
+            .iter()
+            .filter(|i| i.share > 0 && Role::of(i.role) == Role::Stage)
+            .count();
+        assert_eq!(stages, 1);
+        for i in all.iter().filter(|i| !i.image.is_empty()) {
+            let data = crate::images::get(&i.image).expect("a bundled picture");
+            assert!(
+                fabric_render::image::decode(data).is_some(),
+                "{} decodes",
+                i.image
+            );
+        }
+    }
+}

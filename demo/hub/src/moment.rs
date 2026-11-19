@@ -32,6 +32,13 @@ pub struct Task {
     pub form: &'static str,
     /// When its job was done (an action ran); it then shrinks and steps aside.
     pub done_at: Option<u64>,
+    /// Things this activity is about (a product id, a place), so Fabric can link it to
+    /// other activities that mention them.
+    pub about: Vec<&'static str>,
+    /// Things this activity features or refers to (a video featuring a product).
+    pub mentions: Vec<&'static str>,
+    /// The app's picture for it ("" if none): a product shot, a video frame, a face.
+    pub image: &'static str,
 }
 
 impl Task {
@@ -53,6 +60,9 @@ impl Task {
             app: "",
             form: "",
             done_at: None,
+            about: vec![],
+            mentions: vec![],
+            image: "",
         }
     }
 

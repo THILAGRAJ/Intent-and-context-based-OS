@@ -36,6 +36,43 @@ pub struct Item {
     pub form: String,
     /// Percent of the screen this activity gets now (0: not shown at this moment).
     pub share: u8,
+    /// How it takes part in the scene now, chosen by the hub (see [`Role`]).
+    pub role: u8,
+    /// The activity it sits beside, when it is part of another's view ("" if none).
+    pub near: String,
+    /// A line Fabric wrote from the task data, linking it to the rest of the moment.
+    pub note: String,
+    /// The name of a picture from the app ("" if none), sent once as [`Msg::Image`].
+    pub image: String,
+}
+
+/// How an activity takes part in a shared scene. The hub chooses one per moment; a device
+/// draws each in its own way and may fall back to [`Role::Line`] for one it does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Role {
+    /// Its visual fills the scene's background and its words lead.
+    Stage = 0,
+    /// A few lines of its own, floating on the scene.
+    Block = 1,
+    /// One line, with a small mark of what it is.
+    Line = 2,
+    /// Just a mark and a word or number, beside other glances.
+    Glance = 3,
+    /// Background, like music: a quiet line at the bottom.
+    Ambient = 4,
+}
+
+impl Role {
+    pub fn of(v: u8) -> Role {
+        match v {
+            0 => Role::Stage,
+            1 => Role::Block,
+            3 => Role::Glance,
+            4 => Role::Ambient,
+            _ => Role::Line,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,6 +83,8 @@ pub struct Screen {
     pub cause: String,
 }
 
+/// A screen is by far the most common message, so it is kept inline rather than boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
     /// Device to hub, first message: what kind of device this is and its screen size.
@@ -60,12 +99,16 @@ pub enum Msg {
     Screen(Screen),
     /// Device to hub: a touch on an item (`touch:<id>`) or words the person said or typed.
     Input { text: String },
+    /// Hub to device: a picture an app gave, sent once before a screen that shows it. The
+    /// bytes are a QOI image (see `fabric_render::image`).
+    Image { name: String, data: Vec<u8> },
 }
 
 const HELLO: u8 = 1;
 const WELCOME: u8 = 2;
 const SCREEN: u8 = 3;
 const INPUT: u8 = 4;
+const IMAGE: u8 = 5;
 
 #[derive(Default)]
 struct Enc(Vec<u8>);
@@ -102,6 +145,14 @@ impl Enc {
         self.str(&i.leads_on);
         self.str(&i.form);
         self.u8(i.share);
+        self.u8(i.role);
+        self.str(&i.near);
+        self.str(&i.note);
+        self.str(&i.image);
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
     }
 }
 
@@ -153,7 +204,15 @@ impl Dec<'_> {
             leads_on: self.str()?,
             form: self.str()?,
             share: self.u8()?,
+            role: self.u8()?,
+            near: self.str()?,
+            note: self.str()?,
+            image: self.str()?,
         })
+    }
+    fn bytes(&mut self) -> io::Result<Vec<u8>> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
     }
 }
 
@@ -192,6 +251,11 @@ impl Msg {
                 e.u8(INPUT);
                 e.str(text);
             }
+            Msg::Image { name, data } => {
+                e.u8(IMAGE);
+                e.str(name);
+                e.bytes(data);
+            }
         }
         e.0
     }
@@ -218,6 +282,10 @@ impl Msg {
                 })
             }
             INPUT => Msg::Input { text: d.str()? },
+            IMAGE => Msg::Image {
+                name: d.str()?,
+                data: d.bytes()?,
+            },
             t => return Err(bad(&format!("unknown message type {t}"))),
         };
         if !d.0.is_empty() {

@@ -3,7 +3,8 @@
 
 pub mod canvas;
 pub mod font;
-pub mod hand;
+pub mod image;
+pub mod scene;
 pub mod ui;
 
 use canvas::Canvas;
@@ -53,7 +54,7 @@ pub fn countdown(secs: u32) -> String {
 }
 
 /// Whether a kind of device shows several activities sharing its screen (phones and
-/// tablets), laid out by `hand::layout` and animated by the device between moments.
+/// tablets), laid out by `scene::layout` and animated by the device between moments.
 pub fn shares_screen(kind: &str) -> bool {
     !matches!(kind, "watch" | "tv" | "laptop")
 }
@@ -72,7 +73,7 @@ pub fn draw_at(cv: &mut Canvas, kind: &str, scale: i32, s: &Screen, typed: &str)
         "watch" => watch(cv, s),
         "tv" => tv(cv, s),
         "laptop" => wide(cv, s, typed),
-        _ => hand::handheld(&mut ui::Ui::new(cv, scale), s, typed),
+        _ => scene::handheld(&mut ui::Ui::new(cv, scale), s, typed),
     }
 }
 
