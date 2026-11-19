@@ -23,6 +23,8 @@ pub fn now() -> u64 {
 struct Device {
     id: u64,
     kind: String,
+    /// The device's paired public key, so the link closes if it is unpaired.
+    key: [u8; 32],
     stream: SecureWriter,
 }
 
@@ -52,16 +54,38 @@ impl Hub {
 
     /// Add a linked device (its stream already has a write timeout), welcome it and
     /// recompose every screen.
-    pub fn join(&self, kind: &str, mut stream: SecureWriter) -> u64 {
+    pub fn join(&self, kind: &str, key: [u8; 32], mut stream: SecureWriter) -> u64 {
         let mut g = self.inner.lock().unwrap();
         g.next_id += 1;
         let id = g.next_id;
         if send(&mut stream, &Msg::Welcome { id }).is_ok() {
             let kind = kind.to_string();
-            g.devices.push(Device { id, kind, stream });
+            g.devices.push(Device {
+                id,
+                kind,
+                key,
+                stream,
+            });
         }
         Self::refresh(&mut g);
         id
+    }
+
+    /// Close the link of every device whose key is no longer on the paired list.
+    pub fn keep_paired(&self, paired: &[[u8; 32]]) {
+        let mut g = self.inner.lock().unwrap();
+        let before = g.devices.len();
+        g.devices.retain(|d| {
+            let ok = paired.contains(&d.key);
+            if !ok {
+                println!("device unpaired: {}", d.kind);
+                let _ = d.stream.stream().shutdown(std::net::Shutdown::Both);
+            }
+            ok
+        });
+        if g.devices.len() != before {
+            Self::refresh(&mut g);
+        }
     }
 
     pub fn leave(&self, id: u64) {

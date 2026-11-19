@@ -37,8 +37,9 @@ fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(&addr)?;
     println!("Fabric demo hub: link on {addr}");
     let hub = Arc::new(Hub::new(moment::Moment::default()));
-    // Recorded inputs to replay (FABRIC_SCENE: cab-ride, evening, or none for live apps only).
-    let scene = std::env::var("FABRIC_SCENE").unwrap_or_else(|_| "cab-ride".into());
+    // Recorded inputs to replay for a demo (FABRIC_SCENE: cab-ride or evening). A real hub
+    // replays nothing unless asked.
+    let scene = std::env::var("FABRIC_SCENE").unwrap_or_else(|_| "none".into());
     if scene != "none" {
         let events = replay::scene(&scene).ok_or_else(|| {
             std::io::Error::other(format!(
@@ -58,11 +59,15 @@ fn main() -> std::io::Result<()> {
     if std::env::var("FABRIC_OFFLINE").is_err() {
         connect_apps(hub.clone());
     }
-    let ticker = hub.clone();
+    let (ticker, paired_keys) = (hub.clone(), keys.clone());
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_secs(5));
             ticker.tick();
+            // A device removed from the paired list loses its live link too.
+            if let Ok(p) = keyring::paired(&paired_keys) {
+                ticker.keep_paired(&p.into_iter().map(|(k, _)| k).collect::<Vec<_>>());
+            }
         }
     });
     for stream in listener.incoming().flatten() {
@@ -136,13 +141,13 @@ fn serve(hub: &Hub, stream: TcpStream, me: &Keypair, keys: &Path) -> std::io::Re
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     // The paired list is read for every link, so a newly paired device needs no restart.
     let paired = keyring::paired(keys)?;
-    let (mut link, sink, _) = accept(stream, me, |k| paired.iter().any(|(p, _)| p == k))?;
+    let (mut link, sink, key) = accept(stream, me, |k| paired.iter().any(|(p, _)| p == k))?;
     let kind = match recv(&mut link)? {
         Msg::Hello { kind, .. } if valid_kind(&kind) => kind,
         _ => return Ok(()),
     };
     link.stream().set_read_timeout(None)?;
-    let id = hub.join(&kind, sink);
+    let id = hub.join(&kind, key, sink);
     // The image boot test waits for this line.
     println!("device joined: {kind}");
     let result = loop {

@@ -1,0 +1,16 @@
+[package]
+name = "fabric-android"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Fabric on an Android phone: a thin NativeActivity shell around the shared device core. No Java, no Kotlin."
+
+[lib]
+name = "fabric_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fabric-device = { path = "../device" }
+fabric-link = { path = "../link" }
+fabric-render = { path = "../render" }
