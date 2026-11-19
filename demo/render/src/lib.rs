@@ -3,6 +3,8 @@
 
 pub mod canvas;
 pub mod font;
+mod hand;
+pub mod ui;
 
 use canvas::Canvas;
 use fabric_link::{Item, Screen};
@@ -53,12 +55,18 @@ pub fn countdown(secs: u32) -> String {
 /// Draw the whole screen; `typed` is what the person is typing into Ask.
 /// Returns the touchable regions.
 pub fn draw(cv: &mut Canvas, kind: &str, s: &Screen, typed: &str) -> Vec<Hit> {
+    draw_at(cv, kind, 1, s, typed)
+}
+
+/// Like [`draw`] on a canvas with `scale` device pixels per logical pixel (phones and
+/// tablets; the other kinds draw at 1). Touch regions are in logical pixels.
+pub fn draw_at(cv: &mut Canvas, kind: &str, scale: i32, s: &Screen, typed: &str) -> Vec<Hit> {
     cv.backdrop(s.leader.light);
     match kind {
         "watch" => watch(cv, s),
         "tv" => tv(cv, s),
         "laptop" => wide(cv, s, typed),
-        _ => handheld(cv, s, typed),
+        _ => hand::handheld(&mut ui::Ui::new(cv, scale), s, typed),
     }
 }
 
@@ -207,36 +215,6 @@ fn rest_pane(cv: &mut Canvas, i: &Item, x: i32, y: i32, w: i32, hits: &mut Vec<H
     h + 8
 }
 
-fn handheld(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
-    let mut hits = vec![];
-    let pad = (cv.w / 14).max(16);
-    let w = cv.w - 2 * pad;
-    let sf = face(Size::Small);
-    sf.draw(cv, pad, pad, &sf.fit(&s.cause, w), DIM, 255);
-    leader_pane(cv, &s.leader, pad, cv.h / 7, w, Size::Title, &mut hits);
-
-    // The rest sits above the ask bar at the bottom, nearest first from the top of that band.
-    let ask_y = cv.h - pad - 44;
-    let band: i32 = s.rest.iter().map(|i| rest_height(i) + 8).sum::<i32>()
-        + if s.held > 0 { sf.line_height() + 8 } else { 0 };
-    let mut y = ask_y - 16 - band;
-    for i in &s.rest {
-        y += rest_pane(cv, i, pad, y, w, &mut hits);
-    }
-    if s.held > 0 {
-        sf.draw(
-            cv,
-            pad,
-            y + 4,
-            &format!("{} held until a break", s.held),
-            DIM,
-            200,
-        );
-    }
-    ask_bar(cv, pad, ask_y, w, typed, &mut hits);
-    hits
-}
-
 fn tv(cv: &mut Canvas, s: &Screen) -> Vec<Hit> {
     let mut hits = vec![];
     let pad = cv.w / 20;
@@ -284,22 +262,47 @@ fn wide(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
 /// of instructions and the Ask bar to type into. Never used for the moment's content,
 /// which only ever comes from the hub.
 pub fn prompt(cv: &mut Canvas, lines: &[String], typed: &str) -> Vec<Hit> {
+    prompt_at(cv, 1, lines, typed)
+}
+
+/// Like [`prompt`] at `scale` device pixels per logical pixel.
+pub fn prompt_at(cv: &mut Canvas, scale: i32, lines: &[String], typed: &str) -> Vec<Hit> {
     cv.backdrop(0x5aa9ff);
+    let mut ui = ui::Ui::new(cv, scale);
     let mut hits = vec![];
-    let pad = (cv.w / 14).max(16);
-    let w = cv.w - 2 * pad;
-    let (tf, bf) = (face(Size::Title), face(Size::Body));
-    let mut y = cv.h / 5;
+    let pad = (ui.w / 14).max(16);
+    let w = ui.w - 2 * pad;
+    let mut y = ui.h / 5;
     for (i, l) in lines.iter().enumerate() {
-        let f = if i == 0 { &tf } else { &bf };
+        let (f, c) = if i == 0 {
+            (Size::Title, FG)
+        } else {
+            (Size::Body, DIM)
+        };
         // Setup text must be read in full on a narrow phone, so it wraps instead of being cut.
-        for part in f.wrap(l, w) {
-            f.draw(cv, pad, y, &part, if i == 0 { FG } else { DIM }, 255);
-            y += f.line_height() + 2;
+        for part in ui.wrap(f, l, w) {
+            ui.text(f, pad, y, &part, c, 255);
+            y += ui.lh(f) + 2;
         }
         y += 8;
     }
-    ask_bar(cv, pad, cv.h - pad - 44, w, typed, &mut hits);
+    let ay = ui.h - pad - 44;
+    hits.push(Hit {
+        x: pad,
+        y: ay,
+        w,
+        h: 44,
+        input: ASK.into(),
+    });
+    ui.round(pad, ay, w, 44, 22, FG, 20);
+    let (ask, color) = if typed.is_empty() {
+        ("Tap here to type".to_string(), DIM)
+    } else {
+        (format!("{typed}|"), FG)
+    };
+    let t = ui.fit(Size::Body, &ask, w - 36);
+    let ty = ay + (44 - ui.lh(Size::Body)) / 2;
+    ui.text(Size::Body, pad + 18, ty, &t, color, 255);
     hits
 }
 

@@ -1,11 +1,11 @@
 # Recorded inputs for an evening at home: cooking with groceries on the way. Only inputs;
 # Fabric composes every screen from these live. Tab-separated key=value; lists use "|".
-0	notify	id=dinner	app=Recipes	title=Butter chicken	importance=6	light=ffa04d	fits=tablet|phone|laptop	keywords=dinner|recipe|cook	actions=Start cooking	lines=Step 4 of 6: stir in the cream, simmer 6 min
-0	notify	id=groceries	app=Groceries	title=Groceries in 12 min	importance=4	light=6fdc8c	due=720	keywords=groceries|door|delivery	actions=Check the list	lines=14 items · ₹1,240|Milk swapped for Amul, same price
+0	notify	id=dinner	app=Recipes	form=agenda	title=Butter chicken	importance=6	light=ffa04d	fits=tablet|phone|laptop	keywords=dinner|recipe|cook	actions=Start cooking	lines=Step 4 of 6: stir in the cream, simmer 6 min
+0	notify	id=groceries	app=Groceries	form=trip	title=Groceries in 12 min	importance=4	light=6fdc8c	due=720	keywords=groceries|door|delivery	actions=Check the list	lines=14 items · ₹1,240|Milk swapped for Amul, same price
 0	activity	busy=360	what=cooking	on=dinner
-0	notify	id=cricket	app=Sports	title=India 212/4 · 38 overs	importance=2	light=5aa9ff	fits=tv|phone	keywords=cricket|score
-30	notify	id=aanya	app=Messages	title=Aanya: what's 3/4 + 1/8?	importance=5	light=ff7ab8	interrupts=yes	keywords=aanya|homework|fraction	lines=Ready to explain when this step settles
-200	notify	id=mom	app=Messages	title=Mom is calling	importance=7	light=ff7ab8	interrupts=yes	now=yes	keywords=mom|call	lines=Family can always reach you
+0	notify	id=cricket	app=Sports	form=info	title=India 212/4 · 38 overs	importance=2	light=5aa9ff	fits=tv|phone	keywords=cricket|score
+30	notify	id=aanya	app=Messages	form=message	title=Aanya: what's 3/4 + 1/8?	importance=5	light=ff7ab8	interrupts=yes	keywords=aanya|homework|fraction	lines=Ready to explain when this step settles
+200	notify	id=mom	app=Messages	form=message	title=Mom is calling	importance=7	light=ff7ab8	interrupts=yes	now=yes	keywords=mom|call	lines=Family can always reach you
 260	input	from=tablet	text=touch:mom
 330	done	id=mom
 720	update	id=groceries	title=Groceries at the door	due=120	actions=Check the list|Unlock door	lines=14 items · ₹1,240|Milk swapped for Amul, same price

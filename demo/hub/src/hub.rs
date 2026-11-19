@@ -223,6 +223,7 @@ pub fn to_link(s: &compose::Screen, m: &Moment, now: u64) -> Screen {
             window: t.window.min(u32::MAX as u64) as u32,
             depth,
             leads_on: leads_on.cloned().unwrap_or_default(),
+            form: t.form.into(),
         }
     };
     Screen {

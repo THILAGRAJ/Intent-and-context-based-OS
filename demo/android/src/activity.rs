@@ -177,14 +177,18 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
 fn run(shared: PathBuf, private: PathBuf) {
     let (input_tx, inputs) = channel();
     *INPUTS.lock().unwrap() = Some(input_tx);
+    // Draw at the panel's own density and shape, so text is sharp and nothing is
+    // stretched: a logical screen about 390 wide, at 1 to 3 device pixels per point.
+    let (logical, scale) = layout(panel_size());
+    log(&format!("screen {}x{} at {scale}x", logical.0, logical.1));
     let mut window = Window {
-        logical: logical_size("phone"),
+        scale,
         fit: None,
         inputs,
         last: None,
         targets: vec![],
     };
-    let mut app = App::new("phone".into());
+    let mut app = App::with_size("phone".into(), logical, scale);
     let ask = [
         "Pair this phone with your hub",
         "On the hub's computer run: fabric-keys invite KEYS phone",
@@ -241,8 +245,33 @@ fn run(shared: PathBuf, private: PathBuf) {
     app.run(&mut window, &link, &rx);
 }
 
+/// The panel size once Android has given the app its window (waits up to 3 seconds).
+fn panel_size() -> Option<(i32, i32)> {
+    for _ in 0..30 {
+        if let Some(Win(w)) = WINDOW.lock().unwrap().as_ref() {
+            // SAFETY: `w` stays valid while WINDOW's lock is held (see `window_destroyed`).
+            let p = unsafe { (ANativeWindow_getWidth(*w), ANativeWindow_getHeight(*w)) };
+            if p.0 > 0 && p.1 > 0 {
+                return Some(p);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+/// The logical screen and drawing scale for a panel: about 390 logical pixels wide.
+pub fn layout(panel: Option<(i32, i32)>) -> ((i32, i32), i32) {
+    let Some((w, h)) = panel else {
+        return (logical_size("phone"), 1);
+    };
+    let s = ((w as f32 / 390.0).round() as i32).clamp(1, fabric_render::font::MAX_SCALE);
+    ((w / s, h / s), s)
+}
+
 struct Window {
-    logical: (i32, i32),
+    /// Device pixels per logical pixel in the frames drawn.
+    scale: i32,
     fit: Option<Fit>,
     inputs: Receiver<Raw>,
     /// The last frame shown, drawn again when Android hands over a new window.
@@ -262,7 +291,8 @@ impl Display for Window {
         self.targets = hits.to_vec();
         log("targets now:");
         for h in hits {
-            let (x, y) = fit.to_panel(h.x + h.w / 2, h.y + h.h / 2);
+            let k = self.scale;
+            let (x, y) = fit.to_panel((h.x + h.w / 2) * k, (h.y + h.h / 2) * k);
             log(&format!("target {} {x} {y}", h.input));
         }
     }
@@ -277,8 +307,9 @@ impl Display for Window {
         if panel.0 <= 0 || panel.1 <= 0 {
             return;
         }
-        if self.fit.as_ref().map(|f| f.panel) != Some(panel) {
-            self.fit = Some(Fit::new(self.logical, panel));
+        let size = (frame.w, frame.h);
+        if self.fit.as_ref().map(|f| (f.panel, f.logical)) != Some((panel, size)) {
+            self.fit = Some(Fit::new(size, panel));
         }
         let fit = self.fit.as_ref().expect("just set");
         let mut b: Buffer = unsafe { std::mem::zeroed() };
@@ -319,7 +350,7 @@ impl Display for Window {
                 Raw::Key(k) => return Some(Event::Key(k)),
                 Raw::Touch(x, y) => {
                     if let Some((lx, ly)) = self.fit.as_ref().and_then(|f| f.to_logical(x, y)) {
-                        return Some(Event::Touch(lx, ly));
+                        return Some(Event::Touch(lx / self.scale, ly / self.scale));
                     }
                 }
             }

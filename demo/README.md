@@ -6,7 +6,7 @@ The demo-first track from [PLAN.md](../docs/PLAN.md) (Stage 0). Every device run
 
 - `link`: the Fabric link, framed messages between the hub and devices.
 - `hub`: the hub. It holds the Moment, composes a screen for every linked device, and applies inputs.
-- `render`: the Rust software renderer. It is shared by every device and draws phone, tablet, laptop, TV and round watch screens, with the embedded DejaVu Sans font.
+- `render`: the Rust software renderer. It is shared by every device and draws phone, tablet, laptop, TV and round watch screens, with the embedded Inter font (drawn at 1x to 3x so phone text is sharp). Phones and tablets lay out each task by its `form` (trip, product, media, agenda, audio, message). `cargo run -p fabric-render --example preview DIR` draws sample phone screens to PPM files.
 - `platform-linux`: the only demo crate that talks to Linux directly (ADR 0001). It provides the DRM/KMS panel (one mapped dumb buffer) and evdev touch and keys.
 - `secure`: the secure link. Pairing keys, the Noise IK handshake and encrypted records, built only on audited primitives; `fabric-keys` makes and pairs keys.
 - `android`: the phone app for Android (the Nokia 5.4): a thin NativeActivity shell around the shared device core, with no Java or Kotlin. `build-apk.sh` builds it without Gradle.

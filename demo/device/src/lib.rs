@@ -14,7 +14,7 @@ pub mod sim;
 pub use display::{Display, Fit, Native};
 use fabric_link::{Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
-use fabric_render::{ASK, Hit, draw, logical_size, prompt};
+use fabric_render::{ASK, Hit, draw_at, logical_size, prompt_at};
 use fabric_secure::{Keypair, SecureWriter, connect, keyring};
 pub use sim::{Event, Sim};
 use std::net::TcpStream;
@@ -102,6 +102,8 @@ struct Transition {
 
 pub struct App {
     kind: String,
+    /// Device pixels per logical pixel in `frame` (touches and hits stay logical).
+    scale: i32,
     screen: Option<Screen>,
     typed: String,
     hits: Vec<Hit>,
@@ -123,11 +125,19 @@ pub struct App {
 
 impl App {
     pub fn new(kind: String) -> Self {
-        let (w, h) = logical_size(&kind);
-        let mut frame = Canvas::new(w, h);
+        let size = logical_size(&kind);
+        App::with_size(kind, size, 1)
+    }
+
+    /// An app drawing a `logical` screen at `scale` device pixels per logical pixel, for
+    /// panels whose shape and density are known (phones).
+    pub fn with_size(kind: String, logical: (i32, i32), scale: i32) -> Self {
+        let scale = scale.clamp(1, fabric_render::font::MAX_SCALE);
+        let mut frame = Canvas::new(logical.0 * scale, logical.1 * scale);
         frame.backdrop(0x5aa9ff);
         App {
             kind,
+            scale,
             screen: None,
             typed: String::new(),
             hits: vec![],
@@ -188,8 +198,8 @@ impl App {
         self.redraw();
         if new_leader {
             let (mut from_blur, mut to_blur) = (from.clone(), self.frame.clone());
-            from_blur.blur(10);
-            to_blur.blur(10);
+            from_blur.blur(10 * self.scale);
+            to_blur.blur(10 * self.scale);
             self.transition = Some(Transition {
                 from,
                 from_blur,
@@ -277,13 +287,13 @@ impl App {
 
     fn redraw(&mut self) {
         if self.screen.is_none() && !self.prompt.is_empty() {
-            self.hits = prompt(&mut self.frame, &self.prompt, &self.typed);
+            self.hits = prompt_at(&mut self.frame, self.scale, &self.prompt, &self.typed);
             self.new_targets = true;
             self.dirty = true;
         }
         if let Some(s) = &self.screen {
             let s = aged(s, self.drawn_secs);
-            self.hits = draw(&mut self.frame, &self.kind, &s, &self.typed);
+            self.hits = draw_at(&mut self.frame, &self.kind, self.scale, &s, &self.typed);
             self.new_targets = true;
             self.dirty = true;
         }
@@ -334,12 +344,13 @@ impl App {
                 self.ripple = None; // `out` is already the clean frame
             } else {
                 let light = self.screen.as_ref().map_or(0x7b6cff, |s| s.leader.light);
-                let r = 12.0 + p * 160.0;
+                let k = self.scale as f32;
+                let r = (12.0 + p * 160.0) * k;
                 out.arc(
-                    x as f32,
-                    y as f32,
+                    x as f32 * k,
+                    y as f32 * k,
                     r,
-                    4.0 + 10.0 * (1.0 - p),
+                    (4.0 + 10.0 * (1.0 - p)) * k,
                     0.0,
                     std::f32::consts::TAU,
                     light,
