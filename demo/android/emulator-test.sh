@@ -63,7 +63,8 @@ if adb shell ls "$files/keys" >/dev/null 2>&1; then
     exit 1
 fi
 wait "$rec" || true # the recording stops by itself after 90 seconds
-adb pull /sdcard/fabric-phone.mp4 "$work/phone.mp4" && adb shell rm /sdcard/fabric-phone.mp4
+adb pull /sdcard/fabric-phone.mp4 "$work/phone.mp4"
+adb shell rm /sdcard/fabric-phone.mp4
 echo "ok: screenshot in $work/phone.png, recording in $work/phone.mp4"
 if [ "${FABRIC_TEST_KEEP:-}" = 1 ]; then
     echo "The hub keeps running: try the app now. Press Ctrl+C here to stop."

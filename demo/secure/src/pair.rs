@@ -171,7 +171,7 @@ pub fn join(
     }
     let keys = me.finish(&reply[..32])?;
     if !same(&reply[32..], &keys.hub_confirms) {
-        return Err(bad("wrong code, or not your hub"));
+        return Err(bad("wrong code, or another device used it first"));
     }
     let mut out = Cipher::new(&keys.to_hub);
     let sealed = out.seal(CONTEXT, device_public)?;

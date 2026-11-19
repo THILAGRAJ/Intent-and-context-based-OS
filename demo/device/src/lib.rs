@@ -359,7 +359,12 @@ pub fn pair_by_code(input: &str, keys: &std::path::Path) -> std::io::Result<Stri
     let mut s = TcpStream::connect((host.as_str(), pair::PAIR_PORT))?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     let me = Keypair::generate()?;
-    let hub = pair::join(&mut s, &code, &me.public)?;
+    // Each code allows one attempt, and anyone on the network could use it up first.
+    let hub = pair::join(&mut s, &code, &me.public).map_err(|e| {
+        std::io::Error::other(format!(
+            "{e}. Make a new code on the hub: each code works once, for 5 minutes"
+        ))
+    })?;
     keyring::save_device(keys, &me, &hub)?;
     Ok(format!("{host}:{}", fabric_link::DEFAULT_PORT))
 }
