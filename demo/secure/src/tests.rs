@@ -170,3 +170,73 @@ fn keyring_pairs_devices() {
     assert_eq!(from_hex(&to_hex(&[7; 32])), Some([7; 32]));
     assert_eq!(from_hex("zz"), None);
 }
+
+mod pairing {
+    use crate::keyring::{self, invite, invite_open, take_invite};
+    use crate::pair::{CODE_SECS, admit, join, new_code, normalize, password};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+
+    /// Run a device with `typed` against a hub expecting `code`.
+    fn exchange(code: &str, typed: &str) -> (std::io::Result<[u8; 32]>, std::io::Result<[u8; 32]>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let w = password(&normalize(code).unwrap());
+        let hub = thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            admit(&mut s, w, &[2; 32])
+        });
+        let mut s = TcpStream::connect(addr).unwrap();
+        let device = join(&mut s, typed, &[1; 32]);
+        drop(s);
+        (device, hub.join().unwrap())
+    }
+
+    #[test]
+    fn codes_are_short_typeable_and_forgiving() {
+        let c = new_code().unwrap();
+        assert_eq!(c.len(), 11, "{c}");
+        assert_eq!(
+            normalize(&c.to_lowercase().replace('-', " ")),
+            normalize(&c)
+        );
+        assert!(
+            normalize("O0I1L-ABCDE").is_none(),
+            "no look-alike characters"
+        );
+        assert!(normalize("ABC").is_none());
+    }
+
+    #[test]
+    fn the_right_code_swaps_public_keys() {
+        let code = new_code().unwrap();
+        let (device, hub) = exchange(&code, &code.to_lowercase());
+        assert_eq!(device.unwrap(), [2; 32], "the device learns the hub's key");
+        assert_eq!(hub.unwrap(), [1; 32], "the hub learns the device's key");
+    }
+
+    #[test]
+    fn a_wrong_code_gets_nothing_on_either_side() {
+        let (device, hub) = exchange("23456-789AB", "23456-789AC");
+        assert!(device.is_err() && hub.is_err());
+    }
+
+    #[test]
+    fn an_invite_works_once_and_expires() {
+        let dir = std::env::temp_dir().join(format!("fabric-invite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        keyring::new_hub(&dir).unwrap();
+        let code = invite(&dir, "nokia", 100).unwrap();
+        assert!(invite_open(&dir, 100));
+        let (w, name) = take_invite(&dir, 100).unwrap();
+        assert_eq!(w, password(&normalize(&code).unwrap()));
+        assert_eq!(name, "nokia");
+        assert!(take_invite(&dir, 100).is_none(), "one attempt only");
+        invite(&dir, "nokia", 100).unwrap();
+        assert!(!invite_open(&dir, 101 + CODE_SECS));
+        assert!(take_invite(&dir, 101 + CODE_SECS).is_none(), "expired");
+        keyring::add_paired(&dir, &[9; 32], "nokia").unwrap();
+        assert!(invite(&dir, "nokia", 100).is_err(), "already paired");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

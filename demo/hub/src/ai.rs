@@ -2,6 +2,8 @@
 //! suggests which task should lead on each device; fixed Rust rules decide whether the
 //! suggestion is used. The model never writes a screen, never acts, and never sees a
 //! task's facts (prices, messages, addresses): only ids, titles, importance and timing.
+//! Titles are outside text and may try to steer the model, which is why its answer is only
+//! a choice among tasks the fixed rules already allow, never new content.
 //!
 //! Rules a suggestion must pass (`validate`), and keeps passing while it is used:
 //! - the device kind is linked, and the task is live, fits that kind and is not a question
@@ -37,12 +39,23 @@ pub struct Ollama {
     pub every: u64,
 }
 
+/// Whether `url` is plain HTTP to this machine: the host must be exactly localhost or
+/// 127.0.0.1 (so `http://localhost.example.com` is not).
+pub fn is_local(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    matches!(host, "localhost" | "127.0.0.1")
+}
+
 impl Ollama {
     /// The configured model, if any. Only HTTPS, or plain HTTP to this machine.
     pub fn from_env() -> Option<Ollama> {
         let url = std::env::var("FABRIC_OLLAMA").ok()?;
         let url = url.trim_end_matches('/').to_string();
-        let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+        let local = is_local(&url);
         if !url.starts_with("https://") && !local {
             eprintln!("FABRIC_OLLAMA must be an https:// address");
             return None;

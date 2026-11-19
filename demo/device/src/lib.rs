@@ -14,7 +14,7 @@ pub mod sim;
 pub use display::{Display, Fit, Native};
 use fabric_link::{Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
-use fabric_render::{ASK, Hit, draw, logical_size};
+use fabric_render::{ASK, Hit, draw, logical_size, prompt};
 use fabric_secure::{Keypair, SecureWriter, connect, keyring};
 pub use sim::{Event, Sim};
 use std::net::TcpStream;
@@ -115,6 +115,8 @@ pub struct App {
     drawn_secs: u32,
     /// The on-screen keyboard should open (true) or close (false).
     keyboard: Option<bool>,
+    /// The device's own setup prompt, shown while it has no screen from a hub.
+    prompt: Vec<String>,
 }
 
 impl App {
@@ -134,6 +136,7 @@ impl App {
             received: Instant::now(),
             drawn_secs: 0,
             keyboard: None,
+            prompt: vec![],
         }
     }
 
@@ -239,7 +242,35 @@ impl App {
         }
     }
 
+    /// Show the device's own setup prompt (only while there is no screen from a hub).
+    pub fn set_prompt(&mut self, lines: &[&str]) {
+        self.prompt = lines.iter().map(|l| l.to_string()).collect();
+        self.redraw();
+    }
+
+    /// One pass without a hub: show the prompt, take touches and keys. Returns the words
+    /// the person entered, if they pressed Enter.
+    pub fn step_local(&mut self, screen: &mut dyn Display) -> Option<String> {
+        let mut entered = None;
+        while let Some(e) = screen.poll() {
+            if let Some(text) = self.on_event(e) {
+                entered = Some(text);
+            }
+        }
+        if let Some(show) = self.keyboard.take() {
+            screen.keyboard(show);
+        }
+        if let Some(out) = self.next_frame(Instant::now()) {
+            screen.present(&out);
+        }
+        entered
+    }
+
     fn redraw(&mut self) {
+        if self.screen.is_none() && !self.prompt.is_empty() {
+            self.hits = prompt(&mut self.frame, &self.prompt, &self.typed);
+            self.dirty = true;
+        }
         if let Some(s) = &self.screen {
             let s = aged(s, self.drawn_secs);
             self.hits = draw(&mut self.frame, &self.kind, &s, &self.typed);
@@ -306,6 +337,48 @@ impl App {
             }
         }
         Some(out)
+    }
+}
+
+/// Pair with a hub by its one-time code (`fabric-keys invite`). `input` is the code, or
+/// the hub's address and the code; without an address the hub is found on the local
+/// network. Saves this device's new keys in `keys` and returns the hub's link address.
+pub fn pair_by_code(input: &str, keys: &std::path::Path) -> std::io::Result<String> {
+    use fabric_secure::pair;
+    let (host, code) = if pair::normalize(input).is_some() {
+        (find_hub()?, input.trim().to_string())
+    } else {
+        let (h, c) = input
+            .trim()
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| std::io::Error::other("type the code the hub shows"))?;
+        // The pairing port is fixed, so a port typed after the host is dropped.
+        let h = h.rsplit_once(':').map_or(h, |(h, _)| h);
+        (h.to_string(), c.trim().to_string())
+    };
+    let mut s = TcpStream::connect((host.as_str(), pair::PAIR_PORT))?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let me = Keypair::generate()?;
+    let hub = pair::join(&mut s, &code, &me.public)?;
+    keyring::save_device(keys, &me, &hub)?;
+    Ok(format!("{host}:{}", fabric_link::DEFAULT_PORT))
+}
+
+/// Ask the local network for a hub that is waiting to pair; returns its address.
+fn find_hub() -> std::io::Result<String> {
+    use fabric_secure::pair;
+    let u = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    u.set_broadcast(true)?;
+    u.set_read_timeout(Some(Duration::from_secs(2)))?;
+    u.send_to(pair::FIND, ("255.255.255.255", pair::PAIR_PORT))?;
+    let mut b = [0u8; 32];
+    loop {
+        let (n, from) = u.recv_from(&mut b).map_err(|_| {
+            std::io::Error::other("no hub is waiting to pair; type its address and the code")
+        })?;
+        if &b[..n] == pair::FOUND {
+            return Ok(from.ip().to_string());
+        }
     }
 }
 

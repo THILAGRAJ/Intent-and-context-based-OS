@@ -49,6 +49,7 @@ fn start() -> (Hub, String, PathBuf) {
         .env("FABRIC_LINK_ADDR", &addr)
         .env("FABRIC_OFFLINE", "1")
         .env("FABRIC_SCENE", "cab-ride")
+        .env("FABRIC_PAIR_ADDR", "127.0.0.1:0")
         .env("FABRIC_KEYS", &keys)
         .spawn()
         .unwrap();

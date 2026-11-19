@@ -12,11 +12,15 @@
 //!   length and a ChaCha20-Poly1305 ciphertext, each with its own counter nonce. A
 //!   record that fails to authenticate ends the link.
 //!
+//! - **Pairing by code** (`pair`): a device can also be paired by typing a one-time code
+//!   from the hub, checked with SPAKE2 so the code cannot be guessed offline.
+//!
 //! Only audited primitives are used (x25519-dalek, chacha20poly1305, sha2, hmac); the
 //! protocol logic is ours and is checked against an independent Noise implementation.
 
 pub mod keyring;
 mod noise;
+pub mod pair;
 
 pub use noise::{Keypair, accept, connect};
 

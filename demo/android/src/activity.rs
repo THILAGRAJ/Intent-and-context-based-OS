@@ -6,12 +6,13 @@ use crate::{adopt_keys, key_text, rgbx, settings};
 use fabric_device::{App, Display, Event, Fit, Link, Pairing, connect_forever};
 use fabric_render::{canvas::Canvas, logical_size};
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::fs;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Android's `ANativeActivity` (android/native_activity.h), the fields we read.
 #[repr(C)]
@@ -174,37 +175,66 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
 
 /// The device core: wait for a pairing, link to the hub, show screens, send touches back.
 fn run(shared: PathBuf, private: PathBuf) {
-    let (pairing, hub) = loop {
-        // Read again each time: the hub's address may be pushed after the app started.
-        let (keys, hub) = settings(&shared, &private);
-        // A newly pushed pairing replaces the old one, and leaves the shared folder.
-        match adopt_keys(&shared, &private) {
-            Ok(true) => log("pairing moved into the app's private folder"),
-            Ok(false) => {}
-            Err(e) => log(&format!("could not move the pairing: {e}")),
-        }
-        match Pairing::load(&keys) {
-            Ok(p) => break (p, hub),
-            Err(e) => log(&format!(
-                "{e}; waiting for keys in {}",
-                shared.join("keys").display()
-            )),
-        }
-        std::thread::sleep(Duration::from_secs(5));
-    };
-    log(&format!("Fabric phone: hub {hub}"));
     let (input_tx, inputs) = channel();
     *INPUTS.lock().unwrap() = Some(input_tx);
-    let (tx, rx) = channel();
-    let link = Link::default();
-    connect_forever(hub, pairing, "phone".into(), link.clone(), tx);
     let mut window = Window {
         logical: logical_size("phone"),
         fit: None,
         inputs,
         last: None,
     };
-    App::new("phone".into()).run(&mut window, &link, &rx);
+    let mut app = App::new("phone".into());
+    let ask = [
+        "Pair this phone with your hub",
+        "On the hub's computer run: fabric-keys invite KEYS phone",
+        "Then tap below and type the code it shows",
+        "(or the hub's address, a space, then the code)",
+    ];
+    app.set_prompt(&ask);
+    let mut checked: Option<Instant> = None;
+    let (pairing, hub) = loop {
+        if checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            checked = Some(Instant::now());
+            // Read again each time: the hub's address may change after the app started.
+            let (keys, hub) = settings(&shared, &private);
+            // A pairing copied in by hand replaces the old one, and leaves the shared folder.
+            match adopt_keys(&shared, &private) {
+                Ok(true) => log("pairing moved into the app's private folder"),
+                Ok(false) => {}
+                Err(e) => log(&format!("could not move the pairing: {e}")),
+            }
+            if let Ok(p) = Pairing::load(&keys) {
+                break (p, hub);
+            }
+        }
+        if let Some(text) = app.step_local(&mut window) {
+            app.set_prompt(&["Pairing..."]);
+            app.step_local(&mut window);
+            let keys = private.join("keys");
+            match fabric_device::pair_by_code(&text, &keys)
+                .and_then(|hub| fs::write(private.join("hub"), &hub))
+            {
+                Ok(()) => {
+                    log("paired by code");
+                    checked = None;
+                }
+                Err(e) => {
+                    log(&format!("pairing by code failed: {e}"));
+                    let e = format!("That did not work: {e}");
+                    let mut lines = vec![e.as_str()];
+                    lines.extend_from_slice(&ask);
+                    app.set_prompt(&lines);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(33));
+    };
+    log(&format!("Fabric phone: hub {hub}"));
+    app.set_prompt(&["Connecting to your hub..."]);
+    let (tx, rx) = channel();
+    let link = Link::default();
+    connect_forever(hub, pairing, "phone".into(), link.clone(), tx);
+    app.run(&mut window, &link, &rx);
 }
 
 struct Window {

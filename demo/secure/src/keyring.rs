@@ -87,9 +87,7 @@ pub fn new_hub(dir: &Path) -> io::Result<[u8; 32]> {
 /// Pair a new device: make its key in `hub_dir/devices/<name>/` (with the hub's public
 /// key beside it) and add it to the hub's `paired` list.
 pub fn pair_device(hub_dir: &Path, name: &str) -> io::Result<[u8; 32]> {
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(crate::bad("device names are letters, digits and '-'"));
-    }
+    valid_name(name)?;
     let hub = hub_key(hub_dir)?;
     let dir = hub_dir.join("devices").join(name);
     if dir.exists() {
@@ -102,12 +100,81 @@ pub fn pair_device(hub_dir: &Path, name: &str) -> io::Result<[u8; 32]> {
     let k = Keypair::generate()?;
     write_private(&dir.join("device.secret"), &to_hex(&k.secret_bytes()))?;
     fs::write(dir.join("hub.public"), to_hex(&hub.public))?;
+    add_paired(hub_dir, &k.public, name)?;
+    Ok(k.public)
+}
+
+/// Save a device's own key pair and its hub's public key (device side, after pairing by
+/// code), in a folder only its owner can open.
+pub fn save_device(dir: &Path, me: &Keypair, hub: &[u8; 32]) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    write_private(&dir.join("device.secret"), &to_hex(&me.secret_bytes()))?;
+    fs::write(dir.join("hub.public"), to_hex(hub))
+}
+
+/// Add a device's public key to the hub's `paired` list.
+pub fn add_paired(hub_dir: &Path, key: &[u8; 32], name: &str) -> io::Result<()> {
     let mut list = fs::read_to_string(hub_dir.join("paired")).unwrap_or_default();
-    list += &format!("{} {name}\n", to_hex(&k.public));
+    list += &format!("{} {name}\n", to_hex(key));
     // Write the new list beside it and rename it into place, so a running hub never reads a
     // half-written list (and drops devices that are still paired).
     let tmp = hub_dir.join("paired.new");
     fs::write(&tmp, list)?;
-    fs::rename(tmp, hub_dir.join("paired"))?;
-    Ok(k.public)
+    fs::rename(tmp, hub_dir.join("paired"))
+}
+
+fn valid_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(crate::bad("device names are letters, digits and '-'"));
+    }
+    Ok(())
+}
+
+/// Invite a device to pair by code: returns the one-time code to type on it. Only the
+/// newest invite counts; it works once and for `pair::CODE_SECS`.
+pub fn invite(hub_dir: &Path, name: &str, now: u64) -> io::Result<String> {
+    valid_name(name)?;
+    hub_key(hub_dir)?;
+    if paired(hub_dir)?.iter().any(|(_, n)| n == name) {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "device already paired",
+        ));
+    }
+    let code = crate::pair::new_code()?;
+    let w = crate::pair::password(&crate::pair::normalize(&code).expect("valid"));
+    let expires = now + crate::pair::CODE_SECS;
+    write_private(
+        &hub_dir.join("invite"),
+        &format!("{} {name} {expires}\n", to_hex(w.as_bytes())),
+    )?;
+    Ok(code)
+}
+
+/// Whether an unexpired invite is waiting.
+pub fn invite_open(hub_dir: &Path, now: u64) -> bool {
+    read_invite(hub_dir).is_some_and(|(_, _, until)| now <= until)
+}
+
+fn read_invite(hub_dir: &Path) -> Option<([u8; 32], String, u64)> {
+    let text = fs::read_to_string(hub_dir.join("invite")).ok()?;
+    let mut f = text.split_whitespace();
+    Some((
+        from_hex(f.next()?)?,
+        f.next()?.to_string(),
+        f.next()?.parse().ok()?,
+    ))
+}
+
+/// Take the invite for one pairing attempt: it is deleted whatever the outcome.
+pub fn take_invite(hub_dir: &Path, now: u64) -> Option<(curve25519_dalek::Scalar, String)> {
+    let invite = read_invite(hub_dir);
+    fs::remove_file(hub_dir.join("invite")).ok()?;
+    let (w, name, until) = invite?;
+    let w = Option::from(curve25519_dalek::Scalar::from_canonical_bytes(w))?;
+    (now <= until).then_some((w, name))
 }

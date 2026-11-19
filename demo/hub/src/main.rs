@@ -1,7 +1,7 @@
 //! Fabric demo hub (stages D1 to D10).
 //!
 //! Devices join over the secure Fabric link (`fabric-secure`): only devices paired with this
-//! hub get through the handshake, and everything after it is encrypted. Each then sends
+//! hub (by copied keys or by a one-time code, see `pairing`) get through the handshake, and everything after it is encrypted. Each then sends
 //! `Hello` with its kind, gets its own composed screen whenever the moment changes, and
 //! sends inputs back. The hub's keyring is in FABRIC_KEYS (default /etc/fabric/keys; make
 //! one with `fabric-keys`). It listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
@@ -13,6 +13,7 @@ mod compose;
 mod gate;
 mod hub;
 mod moment;
+mod pairing;
 mod replay;
 
 use fabric_link::{Msg, recv};
@@ -37,6 +38,10 @@ fn main() -> std::io::Result<()> {
     })?);
     let listener = TcpListener::bind(&addr)?;
     println!("Fabric demo hub: link on {addr}");
+    // Pairing by code (`fabric-keys invite`), beside the link unless FABRIC_PAIR_ADDR says.
+    let pair_at = std::env::var("FABRIC_PAIR_ADDR").unwrap_or_else(|_| pairing::address(&addr));
+    pairing::serve(&pair_at, keys.clone(), me.clone())?;
+    println!("pairing by code on {pair_at}");
     let hub = Arc::new(Hub::new(moment::Moment::default()));
     // Recorded inputs to replay for a demo (FABRIC_SCENE: cab-ride or evening). A real hub
     // replays nothing unless asked.

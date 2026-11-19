@@ -8,7 +8,7 @@ Download link (always the latest version): https://github.com/THILAGRAJ/Intent-a
 
 Every time the code changes, GitHub builds the app, runs it in an Android 11 emulator, and checks that it connects to a Fabric hub. A copy is published only if that check passes. The release page also has `phone.png`, a picture of the app taken in the emulator during that check: https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app
 
-The app shows Fabric's screens only when it is connected to a hub, which is the computer that runs Fabric's brain. Without a hub, it shows an empty background and waits.
+The app shows Fabric's screens only when it is connected to a hub, which is the computer that runs Fabric's brain. Until it is paired with a hub, it asks you to type a pairing code.
 
 ## Try it in an emulator on your computer
 
@@ -48,7 +48,7 @@ FABRIC_APK=fabric.apk FABRIC_TEST_KEEP=1 demo/android/emulator-test.sh
 The first run takes a few minutes while the hub is built. The script then does four things:
 1. Starts a hub on your computer playing a recorded morning cab ride. Only the inputs are recorded; Fabric composes every screen live.
 2. Installs the app on the pretend phone.
-3. Pairs the phone with the hub, so the link between them is encrypted and only works between those two.
+3. Pairs the phone with the hub by typing a one-time code into the app for you, so the link between them is encrypted and only works between those two.
 4. Waits until the hub says `device joined: phone`.
 
 When you see `ok`, the app is showing Fabric on the pretend phone.
@@ -60,6 +60,16 @@ When you see `ok`, the app is showing Fabric on the pretend phone.
 ## On the real Nokia 5.4
 
 1. Open the download link above on the phone. When Android asks, allow your browser to install unknown apps, then tap **Install**.
-2. Open Fabric once.
-3. The phone then needs its pairing and the hub's address. Today these are copied over from a computer with a USB cable (see [demo/README.md](../demo/README.md#run-it)). An easier way to pair, by typing a short code on the phone, is planned.
-4. Until GitHub has a permanent signing key for the app, uninstall the old Fabric before installing a newer one.
+2. On your computer (on the same Wi-Fi as the phone), start a hub. In the `Intent-and-context-based-OS` folder from step 5:
+   ```sh
+   cargo run -q -p fabric-secure --bin fabric-keys -- hub keys
+   FABRIC_KEYS=keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=cab-ride cargo run -q -p fabric-demo-hub
+   ```
+3. In a second Terminal window, in the same folder, run:
+   ```sh
+   cargo run -q -p fabric-secure --bin fabric-keys -- invite keys phone
+   ```
+   It prints a code like `7KQ4M-XH2PA`, which works once, for 5 minutes.
+4. Open Fabric on the phone, tap the bar at the bottom, type the code and press Enter. The phone finds the hub on the Wi-Fi by itself. If it says no hub is waiting, type the computer's Wi-Fi address, a space, then the code (for example `192.168.1.20 7KQ4M-XH2PA`), and make a new code first if 5 minutes have passed.
+5. The hub prints `device paired: phone`, then `device joined: phone`, and Fabric appears on the phone.
+6. Until GitHub has a permanent signing key for the app, uninstall the old Fabric before installing a newer one. You then pair it again with a new code.
