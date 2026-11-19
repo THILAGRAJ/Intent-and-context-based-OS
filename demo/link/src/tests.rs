@@ -13,6 +13,7 @@ fn screen() -> Screen {
             depth: 0,
             leads_on: String::new(),
             form: "product".into(),
+            share: 62,
         },
         rest: vec![Item {
             id: "ride".into(),

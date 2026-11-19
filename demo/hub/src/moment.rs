@@ -30,6 +30,8 @@ pub struct Task {
     /// The shape of the thing (trip, product, media, agenda, audio, message, info), which
     /// the screen uses to give it a fitting place. Empty when the app does not say.
     pub form: &'static str,
+    /// When its job was done (an action ran); it then shrinks and steps aside.
+    pub done_at: Option<u64>,
 }
 
 impl Task {
@@ -50,6 +52,7 @@ impl Task {
             keywords: vec![],
             app: "",
             form: "",
+            done_at: None,
         }
     }
 
@@ -71,6 +74,10 @@ impl Task {
     /// Rank for leading. Now-level beats a recent touch, which beats a near deadline,
     /// which beats importance.
     pub fn score(&self, now: u64) -> u64 {
+        // A finished activity has done its job: it steps back whatever else is true.
+        if self.done_at.is_some() {
+            return u64::from(self.importance);
+        }
         let mut s = u64::from(self.importance) * 100;
         // Within 30 minutes a deadline starts to climb; once it has passed the task steps aside.
         if let Some(d) = self.deadline.filter(|&d| d > now) {

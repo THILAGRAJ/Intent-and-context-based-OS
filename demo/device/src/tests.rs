@@ -7,17 +7,85 @@ fn screen(leader: &str) -> Msg {
             id: leader.into(),
             title: leader.into(),
             light: 0xff9a5a,
+            share: 70,
             ..Item::default()
         },
         rest: vec![Item {
             id: "ride".into(),
             title: "Ride".into(),
             depth: 1,
+            share: 30,
             ..Item::default()
         }],
         held: 0,
         cause: String::new(),
     })
+}
+
+/// Let the opening animation finish; returns when it ended.
+fn settle(app: &mut App) -> Instant {
+    let t = app.received + MORPH;
+    app.next_frame(t);
+    app.next_frame(t);
+    t
+}
+
+/// The rectangle each activity has on screen once the layout settles.
+fn rect_of(app: &App, id: &str) -> Option<fabric_render::hand::Rect> {
+    app.places.iter().find(|(i, _)| i.id == id).map(|(_, r)| *r)
+}
+
+#[test]
+fn activities_share_the_screen_and_grow_shrink_and_step_aside() {
+    let mut app = App::new("phone".into());
+    app.on_msg(screen("shoe"));
+    settle(&mut app);
+    let (shoe, ride) = (
+        rect_of(&app, "shoe").unwrap(),
+        rect_of(&app, "ride").unwrap(),
+    );
+    assert!(shoe.h > ride.h, "the bigger share gets more of the screen");
+    // The ride becomes urgent: it grows and the shoe shrinks, smoothly.
+    let Msg::Screen(mut s) = screen("ride") else {
+        unreachable!()
+    };
+    s.leader.share = 75;
+    s.rest[0] = Item {
+        id: "shoe".into(),
+        title: "shoe".into(),
+        share: 25,
+        ..Item::default()
+    };
+    app.on_msg(Msg::Screen(s.clone()));
+    let m = app.morph.as_ref().expect("the layout morphs").start;
+    let mid = app.current_places(m + MORPH / 2);
+    let mid_ride = mid.iter().find(|(i, _)| i.id == "ride").unwrap().1;
+    let end_ride = rect_of(&app, "ride").unwrap();
+    assert!(
+        ride.h < mid_ride.h && mid_ride.h < end_ride.h,
+        "grows over time"
+    );
+    assert!(app.next_frame(m + MORPH / 2).is_some());
+    app.next_frame(m + MORPH);
+    assert!(app.morph.is_none());
+    // The shoe is bought and no longer needed: it leaves and the ride takes its place.
+    s.rest.clear();
+    s.leader.share = 100;
+    app.on_msg(Msg::Screen(s));
+    assert!(rect_of(&app, "shoe").is_none());
+    let m = app.morph.as_ref().unwrap().start;
+    assert!(
+        app.current_places(m + MORPH / 2)
+            .iter()
+            .any(|(i, _)| i.id == "shoe"),
+        "shrinks away"
+    );
+    assert!(
+        !app.current_places(m + MORPH)
+            .iter()
+            .any(|(i, _)| i.id == "shoe")
+    );
+    assert!(rect_of(&app, "ride").unwrap().h > end_ride.h);
 }
 
 #[test]
@@ -55,6 +123,7 @@ fn tapping_ask_opens_the_keyboard_and_enter_closes_it() {
 fn touching_an_item_sends_its_input_and_ripples() {
     let mut app = App::new("phone".into());
     app.on_msg(screen("shoe"));
+    settle(&mut app);
     let ride = app
         .hits
         .iter()
@@ -75,7 +144,7 @@ fn touching_an_item_sends_its_input_and_ripples() {
 
 #[test]
 fn a_new_leader_blurs_through_to_the_new_screen() {
-    let mut app = App::new("phone".into());
+    let mut app = App::new("laptop".into());
     app.on_msg(screen("shoe"));
     let t0 = Instant::now();
     app.next_frame(t0);
@@ -92,7 +161,7 @@ fn a_new_leader_blurs_through_to_the_new_screen() {
 
 #[test]
 fn same_leader_redraws_without_a_transition() {
-    let mut app = App::new("phone".into());
+    let mut app = App::new("laptop".into());
     app.on_msg(screen("shoe"));
     app.on_msg(screen("shoe"));
     assert!(app.transition.is_none());
@@ -174,8 +243,8 @@ fn countdowns_keep_running_between_hub_updates() {
     s.leader.deadline_in = Some(90);
     s.leader.window = 600;
     app.on_msg(Msg::Screen(s.clone()));
-    let t0 = app.received;
-    let first = app.next_frame(t0).unwrap();
+    let t0 = settle(&mut app);
+    let first = app.frame.clone();
     assert!(
         app.next_frame(t0).is_none(),
         "nothing new within the second"
@@ -190,14 +259,13 @@ fn countdowns_keep_running_between_hub_updates() {
 fn screens_without_deadlines_stay_idle() {
     let mut app = App::new("phone".into());
     app.on_msg(screen("shoe"));
-    let t0 = app.received;
-    app.next_frame(t0);
+    let t0 = settle(&mut app);
     assert!(app.next_frame(t0 + Duration::from_secs(5)).is_none());
 }
 
 #[test]
 fn items_moving_behind_the_leader_cross_fade() {
-    let mut app = App::new("phone".into());
+    let mut app = App::new("laptop".into());
     app.on_msg(screen("shoe"));
     let Msg::Screen(mut s) = screen("shoe") else {
         unreachable!()

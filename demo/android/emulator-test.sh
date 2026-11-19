@@ -1,9 +1,10 @@
 #!/bin/sh
 # Check the phone app end to end on a running Android emulator (or a phone on USB): start a
-# hub on this machine playing the recorded cab ride, install the app, pair it by typing a
+# hub on this machine playing the recorded morning, install the app, pair it by typing a
 # one-time code, and wait until the hub says the phone joined. Then buys the shoes, taps the
-# reel and asks for the standup update. Saves a screenshot to target/emulator/phone.png
-# and a 90-second screen recording of it all to target/emulator/phone.mp4.
+# reel and asks for the standup update, and watches the screen rearrange itself as the feed
+# arrives, the ride nears the drop-off and then ends. Saves a screenshot to
+# target/emulator/phone.png and a 150-second screen recording to target/emulator/phone.mp4.
 # Needs adb, and the app: FABRIC_APK, or target/android/fabric.apk (demo/android/build-apk.sh).
 # FABRIC_TEST_KEEP=1 keeps the hub running afterwards, to try the app by hand.
 set -eu
@@ -16,7 +17,7 @@ bin=$root/target/debug
 
 # The emulator reaches this machine at 10.0.2.2. (A real phone needs this machine's
 # address on the Wi-Fi instead: set FABRIC_TEST_HUB.) The pairing port is 7878.
-FABRIC_KEYS=$work/keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=cab-ride FABRIC_OFFLINE=1 \
+FABRIC_KEYS=$work/keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=morning FABRIC_OFFLINE=1 \
     "$bin/fabric-demo-hub" >"$work/hub.log" 2>&1 &
 hub=$!
 trap 'kill $hub 2>/dev/null || true' EXIT
@@ -27,7 +28,7 @@ sleep 5 # the pairing prompt
 # Pair the way a person does: the hub shows a one-time code, which is typed on the phone
 # after the hub's address (the emulator cannot see the hub's discovery broadcast).
 # Record the screen from here on: typing the code, pairing, then the live screens.
-adb shell screenrecord --time-limit 90 /sdcard/fabric-phone.mp4 &
+adb shell screenrecord --time-limit 150 /sdcard/fabric-phone.mp4 &
 rec=$!
 sleep 1
 pair() {
@@ -68,10 +69,26 @@ adb exec-out screencap -p >"$work/phone.png"
 
 # Use the app like a person, for the recording: each tap goes to where the app says that
 # thing is on screen now, so it follows whatever layout Fabric composed.
+# Only the latest set of targets: older ones may have left the screen.
+targets() {
+    adb logcat -d -s fabric | awk '/targets now:/ { n = 0 } { l[n++] = $0 } END { for (i = 0; i < n; i++) print l[i] }'
+}
+# Wait up to $2 seconds until something is (or with $3 = gone, is no longer) on screen.
+until_shown() {
+    for _ in $(seq "$2"); do
+        if targets | grep -q " target $1 "; then
+            [ "${3:-}" = gone ] || return 0
+        elif [ "${3:-}" = gone ]; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "the screen did not change as expected: $1 ${3:-shown}"
+    adb logcat -d -s fabric
+    exit 1
+}
 tap() {
-    # Only the latest set of targets: older ones may have left the screen.
-    at=$(adb logcat -d -s fabric | awk '/targets now:/ { n = 0 } { l[n++] = $0 } END { for (i = 0; i < n; i++) print l[i] }' |
-        grep " target $1 " | tail -n 1 | awk '{print $(NF-1), $NF}')
+    at=$(targets | grep " target $1 " | tail -n 1 | awk '{print $(NF-1), $NF}')
     if [ -z "$at" ]; then
         echo "nothing to tap for $1 on the screen"
         adb logcat -d -s fabric
@@ -84,7 +101,7 @@ tap act:shoe:Buy # buy the shoes: Fabric asks first, showing the price
 sleep 5
 tap act:confirm:Confirm
 sleep 6
-if adb logcat -d -s fabric | awk '/targets now:/ { n = 0 } { l[n++] = $0 } END { for (i = 0; i < n; i++) print l[i] }' | grep -q " target act:confirm:"; then
+if targets | grep -q " target act:confirm:"; then
     echo "the purchase was not confirmed: the question is still on screen"
     exit 1
 fi
@@ -95,6 +112,10 @@ sleep 2
 adb shell input text "read%smy%supdate"
 adb shell input keyevent 66
 sleep 8
+# Fabric rearranges the screen on its own: the club feed arrives and takes a share, the
+# ride grows as the drop-off nears, then steps aside when it ends.
+until_shown touch:feed 60
+until_shown touch:ride 90 gone
 adb logcat -d -s fabric
 # The app must still be running, and no keys may sit in the shared folder.
 adb shell pidof dev.fabric.phone
@@ -102,7 +123,7 @@ if adb shell ls "$files/keys" >/dev/null 2>&1; then
     echo "keys were left in the shared folder"
     exit 1
 fi
-wait "$rec" || true # the recording stops by itself after 90 seconds
+wait "$rec" || true # the recording stops by itself after 150 seconds
 adb pull /sdcard/fabric-phone.mp4 "$work/phone.mp4"
 adb shell rm /sdcard/fabric-phone.mp4
 echo "ok: screenshot in $work/phone.png, recording in $work/phone.mp4"

@@ -55,4 +55,4 @@ jobs:
           gh release delete phone-app --yes --cleanup-tag || true
           gh release create phone-app target/android/fabric.apk target/emulator/phone.png target/emulator/phone.mp4 --prerelease \
             --target "$GITHUB_SHA" --title "Fabric phone app" \
-            --notes "Fabric for Android phones (built from ${GITHUB_SHA::7}). Install fabric.apk on the phone; see docs/try-the-phone-app.md. phone.png is this build running in an Android 11 emulator, linked to a hub; phone.mp4 is a 90-second recording of the same run, from typing the pairing code onward."
+            --notes "Fabric for Android phones (built from ${GITHUB_SHA::7}). Install fabric.apk on the phone; see docs/try-the-phone-app.md. phone.png is this build running in an Android 11 emulator, linked to a hub; phone.mp4 is a 150-second recording of the same run, from typing the pairing code onward."

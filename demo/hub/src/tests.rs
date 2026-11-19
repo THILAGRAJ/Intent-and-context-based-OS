@@ -193,7 +193,7 @@ mod composer {
     fn link_screen_carries_deadline_window_and_pointers() {
         let m = opening("cab-ride", NOW);
         let s = compose(&m, &devs(&["phone", "tv"]), NOW);
-        let phone = crate::hub::to_link(&s[0], &m, NOW + 60);
+        let phone = crate::hub::to_link(&s[0], "phone", &m, NOW + 60);
         assert_eq!(phone.leader.id, "shoe");
         assert_eq!(phone.leader.deadline_in, Some(540));
         assert_eq!(phone.leader.window, 600);
@@ -404,7 +404,10 @@ mod actions {
             "Door unlocked for the rider"
         );
         expire(&mut m, NOW + 2 + UNDO_SECS);
-        assert!(task(&m, "groceries").unwrap().actions.is_empty());
+        assert!(
+            task(&m, "groceries").is_none(),
+            "once undo is over, the finished activity is gone"
+        );
         assert!(!act(
             &mut m,
             &c,
@@ -643,5 +646,62 @@ mod pairing {
     fn pairing_sits_beside_the_link() {
         assert_eq!(crate::pairing::address("0.0.0.0:7879"), "0.0.0.0:7878");
         assert_eq!(crate::pairing::address("127.0.0.1:9000"), "127.0.0.1:7878");
+    }
+}
+
+mod space {
+    use crate::moment::Task;
+    use crate::space::{DONE_SHOWN, shares};
+
+    fn task(id: &'static str, importance: u32) -> Task {
+        Task::new(id, id, 0, importance)
+    }
+
+    #[test]
+    fn shares_fill_the_screen_and_follow_urgency() {
+        let now = 1_000;
+        let (a, b, mut c) = (task("a", 6), task("b", 3), task("c", 3));
+        let s = shares(&[&a, &b, &c], "phone", now);
+        assert_eq!(s.iter().map(|&x| x as u32).sum::<u32>(), 100);
+        assert!(s[0] > s[1], "the leader gets the most");
+        // A deadline closing in makes an activity bigger.
+        c.deadline = Some(now + 30);
+        let s2 = shares(&[&a, &b, &c], "phone", now);
+        assert!(s2[2] > s[2]);
+    }
+
+    #[test]
+    fn only_what_fits_is_shown() {
+        let ts: Vec<Task> = (0..9)
+            .map(|i| {
+                task(
+                    ["a", "b", "c", "d", "e", "f", "g", "h", "i"][i],
+                    9 - i as u32,
+                )
+            })
+            .collect();
+        let refs: Vec<&Task> = ts.iter().collect();
+        let s = shares(&refs, "phone", 0);
+        assert_eq!(s.iter().filter(|&&x| x > 0).count(), 5);
+        assert_eq!(
+            &s[5..],
+            &[0, 0, 0, 0],
+            "the least important wait off screen"
+        );
+        assert_eq!(
+            shares(&refs, "watch", 0).iter().filter(|&&x| x > 0).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn finished_activities_shrink_then_step_aside() {
+        let now = 1_000;
+        let (a, mut done) = (task("a", 3), task("done", 9));
+        done.done_at = Some(now);
+        let s = shares(&[&a, &done], "phone", now + 1);
+        assert!(s[1] > 0 && s[1] < s[0], "still shown, small");
+        let s = shares(&[&a, &done], "phone", now + DONE_SHOWN);
+        assert_eq!(s, vec![100, 0], "gone; the others take its space");
     }
 }

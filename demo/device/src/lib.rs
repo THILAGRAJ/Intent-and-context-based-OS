@@ -12,8 +12,10 @@ mod http;
 pub mod sim;
 
 pub use display::{Display, Fit, Native};
-use fabric_link::{Msg, Screen, recv, send};
+use fabric_link::{Item, Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
+use fabric_render::hand::{Rect, layout, surfaces};
+use fabric_render::ui::Ui;
 use fabric_render::{ASK, Hit, draw_at, logical_size, prompt_at};
 use fabric_secure::{Keypair, SecureWriter, connect, keyring};
 pub use sim::{Event, Sim};
@@ -27,6 +29,15 @@ const TRANSITION: Duration = Duration::from_millis(420);
 const RIPPLE: Duration = Duration::from_millis(500);
 /// Items further back moving or arriving: a short cross-fade, no blur.
 const SETTLE: Duration = Duration::from_millis(240);
+/// How long activities take to grow, shrink and move to their new places (phones).
+const MORPH: Duration = Duration::from_millis(700);
+
+/// Activities moving between layouts: each from where it was to where it goes. One that
+/// is leaving shrinks to nothing; one arriving grows from nothing.
+struct Morph {
+    moves: Vec<(Item, Rect, Rect)>,
+    start: Instant,
+}
 
 pub type Link = Arc<Mutex<Option<SecureWriter>>>;
 
@@ -121,6 +132,9 @@ pub struct App {
     keyboard: Option<bool>,
     /// The device's own setup prompt, shown while it has no screen from a hub.
     prompt: Vec<String>,
+    /// Phones: where each shown activity is now, and the move under way, if any.
+    places: Vec<(Item, Rect)>,
+    morph: Option<Morph>,
 }
 
 impl App {
@@ -150,6 +164,8 @@ impl App {
             drawn_secs: 0,
             keyboard: None,
             prompt: vec![],
+            places: vec![],
+            morph: None,
         }
     }
 
@@ -192,6 +208,14 @@ impl App {
             .as_ref()
             .is_some_and(|old| ids(old) != ids(&s) || old.held != s.held);
         let from = self.frame.clone();
+        if fabric_render::shares_screen(&self.kind) {
+            self.rearrange(&s, Instant::now());
+            self.screen = Some(s);
+            self.received = Instant::now();
+            self.drawn_secs = 0;
+            self.redraw();
+            return;
+        }
         self.screen = Some(s);
         self.received = Instant::now();
         self.drawn_secs = 0;
@@ -215,6 +239,52 @@ impl App {
                 start: Instant::now(),
                 length: SETTLE,
             });
+        }
+    }
+
+    /// Phones: work out where each activity goes for the new screen and start moving
+    /// everything there from where it is now.
+    fn rearrange(&mut self, s: &Screen, now: Instant) {
+        let (w, h) = (self.frame.w / self.scale, self.frame.h / self.scale);
+        let all: Vec<&Item> = std::iter::once(&s.leader).chain(&s.rest).collect();
+        let to: Vec<(Item, Rect)> = layout(s, w, h)
+            .into_iter()
+            .filter_map(|(id, r)| all.iter().find(|i| i.id == id).map(|i| ((*i).clone(), r)))
+            .collect();
+        let now_at = self.current_places(now);
+        let mut moves: Vec<(Item, Rect, Rect)> = to
+            .iter()
+            .map(|(i, r)| {
+                let from = now_at
+                    .iter()
+                    .find(|(o, _)| o.id == i.id)
+                    .map_or(r.collapsed(), |(_, f)| *f);
+                (i.clone(), from, *r)
+            })
+            .collect();
+        for (o, f) in now_at {
+            if !to.iter().any(|(i, _)| i.id == o.id) {
+                moves.push((o, f, f.collapsed()));
+            }
+        }
+        let changed = moves.iter().any(|(_, a, b)| a != b);
+        self.places = to;
+        self.morph = changed.then_some(Morph { moves, start: now });
+    }
+
+    /// Where each activity is at `now`, part way through a move or settled.
+    fn current_places(&self, now: Instant) -> Vec<(Item, Rect)> {
+        match &self.morph {
+            Some(m) if now - m.start < MORPH => {
+                let t = (now - m.start).as_secs_f32() / MORPH.as_secs_f32();
+                let ease = t * t * (3.0 - 2.0 * t);
+                m.moves
+                    .iter()
+                    .map(|(i, a, b)| (i.clone(), a.lerp(b, ease)))
+                    .filter(|(_, r)| r.h > 0)
+                    .collect()
+            }
+            _ => self.places.clone(),
         }
     }
 
@@ -293,10 +363,34 @@ impl App {
         }
         if let Some(s) = &self.screen {
             let s = aged(s, self.drawn_secs);
-            self.hits = draw_at(&mut self.frame, &self.kind, self.scale, &s, &self.typed);
+            if fabric_render::shares_screen(&self.kind) {
+                self.draw_places(&s, Instant::now());
+            } else {
+                self.hits = draw_at(&mut self.frame, &self.kind, self.scale, &s, &self.typed);
+            }
             self.new_targets = true;
             self.dirty = true;
         }
+    }
+
+    /// Phones: draw every activity where it is at `now`, counting down from `s`.
+    fn draw_places(&mut self, s: &Screen, now: Instant) {
+        let secs = self.drawn_secs;
+        let placed: Vec<(Item, Rect)> = self
+            .current_places(now)
+            .into_iter()
+            .map(|(i, r)| {
+                let mut i = i;
+                i.deadline_in = i.deadline_in.map(|d| d.saturating_sub(secs));
+                (i, r)
+            })
+            .collect();
+        let refs: Vec<(&Item, Rect)> = placed.iter().map(|(i, r)| (i, *r)).collect();
+        let shown = self.places.len();
+        let hidden = (1 + s.rest.len()).saturating_sub(shown) + s.held as usize;
+        self.frame.backdrop(s.leader.light);
+        let mut ui = Ui::new(&mut self.frame, self.scale);
+        self.hits = surfaces(&mut ui, &refs, &s.cause, hidden, &self.typed);
     }
 
     /// Countdowns tick on the device every second; the hub only corrects them.
@@ -314,6 +408,17 @@ impl App {
     /// The frame to show now, or None if nothing changed since the last one.
     pub fn next_frame(&mut self, now: Instant) -> Option<Canvas> {
         self.tick_countdowns(now);
+        if let Some(m) = &self.morph {
+            let done = now - m.start >= MORPH;
+            if let Some(s) = self.screen.as_ref().map(|s| aged(s, self.drawn_secs)) {
+                self.draw_places(&s, now);
+                self.dirty = true;
+            }
+            if done {
+                self.morph = None;
+                self.new_targets = true;
+            }
+        }
         let mut out = match &self.transition {
             Some(t) if now - t.start < t.length => {
                 let p = (now - t.start).as_secs_f32() / t.length.as_secs_f32();

@@ -6,7 +6,7 @@ Fabric runs on your Nokia 5.4 as an ordinary Android app. Android stays on the p
 
 Download link (always the latest version): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk
 
-Every time the code changes, GitHub builds the app, runs it in an Android 11 emulator, and checks that it connects to a Fabric hub. A copy is published only if that check passes. The release page also has `phone.png`, a picture of the app taken in the emulator during that check, and `phone.mp4`, a 90-second video of the same run (typing the pairing code, then Fabric's live screens): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app
+Every time the code changes, GitHub builds the app, runs it in an Android 11 emulator, and checks that it connects to a Fabric hub. A copy is published only if that check passes. The release page also has `phone.png`, a picture of the app taken in the emulator during that check, and `phone.mp4`, a 150-second video of the same run (typing the pairing code, then Fabric's live screen rearranging itself as the morning moves on): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app
 
 The app shows Fabric's screens only when it is connected to a hub, which is the computer that runs Fabric's brain. Until it is paired with a hub, it asks you to type a pairing code.
 
@@ -46,7 +46,7 @@ FABRIC_APK=fabric.apk FABRIC_TEST_KEEP=1 demo/android/emulator-test.sh
 ```
 
 The first run takes a few minutes while the hub is built. The script then does four things:
-1. Starts a hub on your computer playing a recorded morning cab ride. Only the inputs are recorded; Fabric composes every screen live.
+1. Starts a hub on your computer playing a recorded morning on the way to work. Only the inputs are recorded; Fabric composes every screen live.
 2. Installs the app on the pretend phone.
 3. Pairs the phone with the hub by typing a one-time code into the app for you, so the link between them is encrypted and only works between those two.
 4. Waits until the hub says `device joined: phone`.
@@ -63,7 +63,7 @@ When you see `ok`, the app is showing Fabric on the pretend phone.
 2. On your computer (on the same Wi-Fi as the phone), start a hub. In the `Intent-and-context-based-OS` folder from step 5:
    ```sh
    cargo run -q -p fabric-secure --bin fabric-keys -- hub keys
-   FABRIC_KEYS=keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=cab-ride cargo run -q -p fabric-demo-hub
+   FABRIC_KEYS=keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=morning cargo run -q -p fabric-demo-hub
    ```
 3. In a second Terminal window, in the same folder, run:
    ```sh
