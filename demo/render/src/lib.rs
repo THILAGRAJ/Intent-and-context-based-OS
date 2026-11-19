@@ -12,6 +12,9 @@ pub const FG: u32 = 0xeef0f6;
 pub const DIM: u32 = 0x8a90a2;
 pub const AMBER: u32 = 0xffb84d;
 
+/// The input of the Ask bar's hit: the device opens its keyboard, nothing goes to the hub.
+pub const ASK: &str = "ask";
+
 /// A touchable region and the input it sends to the hub.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -230,7 +233,7 @@ fn handheld(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
             200,
         );
     }
-    ask_bar(cv, pad, ask_y, w, typed);
+    ask_bar(cv, pad, ask_y, w, typed, &mut hits);
     hits
 }
 
@@ -273,11 +276,18 @@ fn wide(cv: &mut Canvas, s: &Screen, typed: &str) -> Vec<Hit> {
         let note = format!("{} held until a break", s.held);
         sf.draw(cv, x, y + 4, &note, DIM, 200);
     }
-    ask_bar(cv, pad, cv.h - pad - 44, lw, typed);
+    ask_bar(cv, pad, cv.h - pad - 44, lw, typed, &mut hits);
     hits
 }
 
-fn ask_bar(cv: &mut Canvas, x: i32, y: i32, w: i32, typed: &str) {
+fn ask_bar(cv: &mut Canvas, x: i32, y: i32, w: i32, typed: &str, hits: &mut Vec<Hit>) {
+    hits.push(Hit {
+        x,
+        y,
+        w,
+        h: 44,
+        input: ASK.into(),
+    });
     let bf = face(Size::Body);
     cv.round_rect(x, y, w, 44, 22, FG, 20);
     let (ask, color) = if typed.is_empty() {

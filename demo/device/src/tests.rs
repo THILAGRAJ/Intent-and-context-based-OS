@@ -36,6 +36,22 @@ fn typing_then_enter_sends_the_words() {
 }
 
 #[test]
+fn tapping_ask_opens_the_keyboard_and_enter_closes_it() {
+    let mut app = App::new("phone".into());
+    app.on_msg(screen("shoe"));
+    let ask = app.hits.iter().find(|h| h.input == ASK).unwrap().clone();
+    assert_eq!(
+        app.on_event(Event::Touch(ask.x + 2, ask.y + 2)),
+        None,
+        "nothing sent"
+    );
+    assert_eq!(app.keyboard.take(), Some(true));
+    app.on_event(Event::Key("o".into()));
+    assert_eq!(app.on_event(Event::Key("Enter".into())), Some("o".into()));
+    assert_eq!(app.keyboard, Some(false));
+}
+
+#[test]
 fn touching_an_item_sends_its_input_and_ripples() {
     let mut app = App::new("phone".into());
     app.on_msg(screen("shoe"));

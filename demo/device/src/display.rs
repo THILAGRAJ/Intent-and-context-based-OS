@@ -11,6 +11,8 @@ pub trait Display {
     fn present(&mut self, frame: &Canvas);
     /// The next touch (in logical pixels) or key, if any.
     fn poll(&mut self) -> Option<Event>;
+    /// Show or hide an on-screen keyboard, where the device has one.
+    fn keyboard(&mut self, _show: bool) {}
 }
 
 impl Display for crate::sim::Sim {
