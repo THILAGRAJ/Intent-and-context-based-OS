@@ -47,6 +47,7 @@ jobs:
           path: |
             target/android/fabric.apk
             target/emulator/phone.png
+            target/emulator/phone.mp4
             target/emulator/hub.log
 
   # D5: build every device image; boot the virtual TV and check it joins a hub.
