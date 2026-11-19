@@ -30,14 +30,21 @@ sleep 5 # the pairing prompt
 adb shell screenrecord --time-limit 90 /sdcard/fabric-phone.mp4 &
 rec=$!
 sleep 1
-code=$("$bin/fabric-keys" invite "$work/keys" phone | awk '{print $NF}')
-host=${FABRIC_TEST_HUB:-10.0.2.2}
-adb shell input text "$host%s$code"
-adb shell input keyevent 66
+pair() {
+    code=$("$bin/fabric-keys" invite "$work/keys" phone | awk '{print $NF}')
+    adb shell input text "${FABRIC_TEST_HUB:-10.0.2.2}%s$code"
+    adb shell input keyevent 66
+}
+pair
 files=/sdcard/Android/data/dev.fabric.phone/files
 
 i=0
 until grep -q "device joined: phone" "$work/hub.log"; do
+    # Typed keys can get lost on a busy emulator: a person would just try again.
+    if [ "$i" = 15 ] && ! grep -q "device paired: phone" "$work/hub.log"; then
+        echo "not paired yet; typing a new code"
+        pair
+    fi
     if [ "$i" = 30 ] && ! grep -q "device paired: phone" "$work/hub.log"; then
         echo "the phone did not pair by code"
         cat "$work/hub.log"
@@ -60,7 +67,9 @@ adb exec-out screencap -p >"$work/phone.png"
 # Use the app like a person, for the recording: each tap goes to where the app says that
 # thing is on screen now, so it follows whatever layout Fabric composed.
 tap() {
-    at=$(adb logcat -d -s fabric | grep " target $1 " | tail -n 1 | awk '{print $(NF-1), $NF}')
+    # Only the latest set of targets: older ones may have left the screen.
+    at=$(adb logcat -d -s fabric | awk '/targets now:/ { n = 0 } { l[n++] = $0 } END { for (i = 0; i < n; i++) print l[i] }' |
+        grep " target $1 " | tail -n 1 | awk '{print $(NF-1), $NF}')
     if [ -z "$at" ]; then
         echo "nothing to tap for $1 on the screen"
         adb logcat -d -s fabric
@@ -73,6 +82,10 @@ tap act:shoe:Buy # buy the shoes: Fabric asks first, showing the price
 sleep 5
 tap act:confirm:Confirm
 sleep 6
+if adb logcat -d -s fabric | awk '/targets now:/ { n = 0 } { l[n++] = $0 } END { for (i = 0; i < n; i++) print l[i] }' | grep -q " target act:confirm:"; then
+    echo "the purchase was not confirmed: the question is still on screen"
+    exit 1
+fi
 tap touch:reel # watch the reel
 sleep 6
 tap ask # ask Fabric for the standup update

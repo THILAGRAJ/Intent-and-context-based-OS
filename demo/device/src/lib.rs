@@ -359,9 +359,7 @@ pub fn pair_by_code(input: &str, keys: &std::path::Path) -> std::io::Result<Stri
     let (host, code) = if pair::normalize(input).is_some() {
         (find_hub()?, input.trim().to_string())
     } else {
-        let (h, c) = input
-            .trim()
-            .split_once(char::is_whitespace)
+        let (h, c) = split_host_code(input.trim())
             .ok_or_else(|| std::io::Error::other("type the code the hub shows"))?;
         // The pairing port is fixed, so a port typed after the host is dropped.
         let h = h.rsplit_once(':').map_or(h, |(h, _)| h);
@@ -378,6 +376,22 @@ pub fn pair_by_code(input: &str, keys: &std::path::Path) -> std::io::Result<Stri
     })?;
     keyring::save_device(keys, &me, &hub)?;
     Ok(format!("{host}:{}", fabric_link::DEFAULT_PORT))
+}
+
+/// "HOST CODE", or HOST and CODE run together (a lost space): the code is the last 10
+/// letters, or 11 with its dash.
+fn split_host_code(input: &str) -> Option<(&str, &str)> {
+    use fabric_secure::pair;
+    if let Some((h, c)) = input.split_once(char::is_whitespace) {
+        return Some((h, c));
+    }
+    [pair::CODE_LEN + 1, pair::CODE_LEN]
+        .into_iter()
+        .find_map(|n| {
+            let at = input.len().checked_sub(n)?;
+            let (h, c) = (input.get(..at)?, input.get(at..)?);
+            (!h.is_empty() && pair::normalize(c).is_some()).then_some((h, c))
+        })
 }
 
 /// Ask the local network for a hub that is waiting to pair; returns its address.

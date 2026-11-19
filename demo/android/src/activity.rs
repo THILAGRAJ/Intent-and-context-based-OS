@@ -220,7 +220,10 @@ fn run(shared: PathBuf, private: PathBuf) {
                     checked = None;
                 }
                 Err(e) => {
-                    log(&format!("pairing by code failed: {e}"));
+                    log(&format!(
+                        "pairing by code failed ({} characters typed): {e}",
+                        text.chars().count()
+                    ));
                     let e = format!("That did not work: {e}");
                     let mut lines = vec![e.as_str()];
                     lines.extend_from_slice(&ask);
@@ -257,6 +260,7 @@ impl Display for Window {
             return;
         }
         self.targets = hits.to_vec();
+        log("targets now:");
         for h in hits {
             let (x, y) = fit.to_panel(h.x + h.w / 2, h.y + h.h / 2);
             log(&format!("target {} {x} {y}", h.input));

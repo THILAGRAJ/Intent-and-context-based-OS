@@ -215,3 +215,16 @@ fn items_moving_behind_the_leader_cross_fade() {
     let start = t.start;
     assert_eq!(app.next_frame(start + SETTLE).unwrap(), app.frame);
 }
+
+#[test]
+fn host_and_code_split_even_without_the_space() {
+    use crate::split_host_code as s;
+    assert_eq!(s("10.0.2.2 ABCDE-FGHJK"), Some(("10.0.2.2", "ABCDE-FGHJK")));
+    assert_eq!(s("10.0.2.2ABCDE-FGHJK"), Some(("10.0.2.2", "ABCDE-FGHJK")));
+    assert_eq!(
+        s("192.168.1.2abcdefghjk"),
+        Some(("192.168.1.2", "abcdefghjk"))
+    );
+    assert_eq!(s("10.0.2.2"), None);
+    assert_eq!(s("ABCDE-FGHJK"), None, "a code alone has no host");
+}
