@@ -328,7 +328,8 @@ impl Display for Window {
         // Keep clear of the navigation bar, so the bottom row (Ask) stays touchable. The
         // height is fixed at start: the on-screen keyboard also shrinks the content rect,
         // and the screen must not shrink with it.
-        let panel = (panel.0, panel.1.min(self.height.unwrap_or(panel.1)));
+        let height = *self.height.get_or_insert_with(|| usable(panel).1);
+        let panel = (panel.0, panel.1.min(height));
         let size = (frame.w, frame.h);
         if self.fit.as_ref().map(|f| (f.panel, f.logical)) != Some((panel, size)) {
             self.fit = Some(Fit::new(size, panel));
