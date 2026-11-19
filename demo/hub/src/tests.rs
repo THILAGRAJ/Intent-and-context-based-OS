@@ -511,3 +511,117 @@ mod actions {
         assert!(!act(&mut m, &c, ask("phone"), "act:arun:Undo", NOW + 2));
     }
 }
+
+mod ai {
+    use crate::ai::{KEEP_SECS, Ollama, leader_for, prompt, validate};
+    use crate::compose::{Device, compose};
+    use crate::replay::opening;
+
+    const NOW: u64 = 1_000_000;
+
+    fn kinds(k: &[&str]) -> Vec<String> {
+        k.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_model_sees_titles_and_timing_but_no_facts() {
+        let m = opening("cab-ride", NOW);
+        let p = prompt(&m, &kinds(&["phone", "tv"]), NOW);
+        assert!(
+            p.contains("id shoe: Feather Run 3") && p.contains("due in 10 min"),
+            "{p}"
+        );
+        assert!(
+            !p.contains("₹") && !p.contains("KA 01"),
+            "no prices or plates: {p}"
+        );
+        assert!(
+            !p.contains("arun"),
+            "held tasks stay private until they come in"
+        );
+    }
+
+    #[test]
+    fn only_suggestions_the_rules_allow_are_kept() {
+        let m = opening("cab-ride", NOW);
+        let answer = r#"{"leaders": {"phone": "reel", "watch": "shoe", "tv": "arun",
+            "toaster": "ride", "laptop": "nothing"}, "why": "rest\u0007 before the run"}"#;
+        let s = validate(answer, &m, &kinds(&["phone", "tv", "watch", "laptop"]), NOW).unwrap();
+        assert_eq!(s.leaders, [("phone".to_string(), "reel")]);
+        assert_eq!(s.why, "rest before the run", "control characters dropped");
+        assert!(validate("not json", &m, &kinds(&["phone"]), NOW).is_none());
+        assert!(
+            validate(
+                r#"{"leaders":{"watch":"shoe"}}"#,
+                &m,
+                &kinds(&["watch"]),
+                NOW
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_suggestion_leads_until_the_person_or_time_says_otherwise() {
+        let mut m = opening("cab-ride", NOW);
+        let d = [Device {
+            id: 1,
+            kind: "phone".into(),
+        }];
+        let lead = |m: &crate::moment::Moment, t| compose(m, &d, t)[0].leader;
+        assert_eq!(lead(&m, NOW), "shoe", "the rules alone");
+        m.suggestion = validate(
+            r#"{"leaders":{"phone":"reel"}}"#,
+            &m,
+            &kinds(&["phone"]),
+            NOW,
+        );
+        assert_eq!(lead(&m, NOW + 1), "reel", "the suggestion leads");
+        assert_eq!(lead(&m, NOW + KEEP_SECS + 1), "shoe", "and expires");
+        m.apply_input("phone", "touch:ride", NOW + 2);
+        assert_eq!(
+            lead(&m, NOW + 3),
+            "ride",
+            "the person's touch beats the model"
+        );
+        assert!(leader_for(&m, "phone", NOW + 3).is_none());
+    }
+
+    #[test]
+    fn a_now_level_task_beats_any_suggestion() {
+        let mut m = opening("evening", NOW);
+        m.suggestion = validate(r#"{"leaders":{"tv":"cricket"}}"#, &m, &kinds(&["tv"]), NOW);
+        assert!(m.suggestion.is_some());
+        m.tasks
+            .iter_mut()
+            .find(|t| t.id == "dinner")
+            .unwrap()
+            .now_level = true;
+        m.tasks.iter_mut().find(|t| t.id == "dinner").unwrap().fits = vec![];
+        let d = [Device {
+            id: 1,
+            kind: "tv".into(),
+        }];
+        assert_eq!(compose(&m, &d, NOW + 1)[0].leader, "dinner");
+    }
+
+    #[test]
+    fn the_key_and_body_go_to_curl_quoted_on_stdin() {
+        let o = Ollama {
+            url: "https://models.example".into(),
+            model: "llama3.2".into(),
+            key: Some("s3cr\"t".into()),
+            every: 30,
+        };
+        let c = o.curl_config(r#"{"a":"b\n"}"#);
+        assert!(
+            c.contains("url = \"https://models.example/api/chat\""),
+            "{c}"
+        );
+        assert!(
+            c.contains("header = \"Authorization: Bearer s3cr\\\"t\""),
+            "{c}"
+        );
+        assert!(c.contains(r#"data-binary = "{\"a\":\"b\\n\"}""#), "{c}");
+    }
+}

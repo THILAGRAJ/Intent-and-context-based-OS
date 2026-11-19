@@ -1,4 +1,4 @@
-//! Fabric demo hub (stages D1 to D8).
+//! Fabric demo hub (stages D1 to D10).
 //!
 //! Devices join over the secure Fabric link (`fabric-secure`): only devices paired with this
 //! hub get through the handshake, and everything after it is encrypted. Each then sends
@@ -7,6 +7,7 @@
 //! one with `fabric-keys`). It listens on 127.0.0.1 unless FABRIC_LINK_ADDR says otherwise.
 
 mod actions;
+mod ai;
 mod apps;
 mod compose;
 mod gate;
@@ -58,6 +59,27 @@ fn main() -> std::io::Result<()> {
     }
     if std::env::var("FABRIC_OFFLINE").is_err() {
         connect_apps(hub.clone());
+    }
+    if let Some(model) = ai::Ollama::from_env() {
+        println!("AI composer: {} at {}", model.model, model.url);
+        let asker = hub.clone();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(model.every));
+                // The hub is not locked while the model thinks.
+                let Some((prompt, kinds)) = asker.ai_prompt() else {
+                    continue;
+                };
+                match model.ask(&prompt) {
+                    Ok(answer) => {
+                        if !asker.ai_answer(&answer, &kinds) {
+                            eprintln!("AI suggestion refused by the rules");
+                        }
+                    }
+                    Err(e) => eprintln!("AI composer: {e}"),
+                }
+            }
+        });
     }
     let (ticker, paired_keys) = (hub.clone(), keys.clone());
     thread::spawn(move || {

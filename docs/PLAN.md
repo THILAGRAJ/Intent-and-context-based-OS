@@ -37,7 +37,7 @@ Existing services used: Open-Meteo (weather, free, no key), OSRM (route and ETA,
 | D8 Actions with confirmation (done) | Buy, tip, unlock and rebook go through the Check rules: money always asks first, every action lands in a Timeline with undo |
 | D9 Context replay and scene checks (done) | Nothing about the screens is scripted or pre-built. A replay feeds the hub only recorded inputs (time, place, messages, app data, the person's touches), and Fabric's engine decides and composes every screen live, as it does on real devices. Tests check that the engine's decisions are sensible for the context: one clear leader per device, interruptions wait for a natural break, urgent things break through, nothing goes missing. Any engine gap the checks find is fixed in the engine, never by special-casing a scene |
 | D9a Phone app on Android (done, first run on the Nokia pending) | The Nokia 5.4 cannot run a Fabric image, so the phone runs Fabric as a thin Android app around the shared device core: full-screen frames, touch, typing through the on-screen keyboard, and the secure link with pairing. Every change to master publishes the APK as a GitHub release |
-| D10 AI composer (optional) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
+| D10 AI composer (optional; done, waiting for the Ollama address) | With an Ollama endpoint set, the AI proposes arrangements; the validator gates them and the rule-based composer stays as fallback |
 
 After the demo, the phases below (P0 to P9) follow, each split into mini-stages of the same size.
 

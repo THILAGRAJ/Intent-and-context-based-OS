@@ -95,6 +95,8 @@ pub struct Moment {
     pub pending: Option<crate::actions::Pending>,
     /// Everything Fabric did for the person, newest last, with what undo needs.
     pub timeline: Vec<crate::actions::Entry>,
+    /// The AI composer's latest validated suggestion (see `ai`), if any.
+    pub suggestion: Option<crate::ai::Suggestion>,
 }
 
 impl Moment {

@@ -24,7 +24,12 @@ jobs:
       # over an older build needs an uninstall first.
       - env:
           KEYSTORE: ${{ secrets.FABRIC_APK_KEYSTORE }}
+          PASS: ${{ secrets.FABRIC_APK_KEYSTORE_PASS }}
         run: |
+          if [ -n "$KEYSTORE" ] && [ -z "$PASS" ]; then
+            echo "::error::FABRIC_APK_KEYSTORE is set but FABRIC_APK_KEYSTORE_PASS is missing"
+            exit 1
+          fi
           if [ -n "$KEYSTORE" ]; then
             mkdir -p ~/.android && printf '%s' "$KEYSTORE" | base64 -d > ~/.android/fabric.keystore
           else
