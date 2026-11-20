@@ -710,10 +710,14 @@ mod space {
             .collect();
         let refs: Vec<&Task> = ts.iter().collect();
         let s = shares(&refs, "phone", 0);
-        assert_eq!(s.iter().filter(|&&x| x > 0).count(), 5);
         assert_eq!(
-            &s[5..],
-            &[0, 0, 0, 0],
+            s.iter().filter(|&&x| x > 0).count(),
+            4,
+            "a person follows four"
+        );
+        assert_eq!(
+            &s[4..],
+            &[0, 0, 0, 0, 0],
             "the least important wait off screen"
         );
         assert_eq!(
@@ -742,7 +746,7 @@ mod space {
         all.push(&done);
         let s = shares(&all, "phone", now + DONE_SHOWN);
         assert!(s[6] > 0 && s[6] < 10, "{s:?}");
-        assert_eq!(s.iter().filter(|&&x| x > 0).count(), 5);
+        assert_eq!(s.iter().filter(|&&x| x > 0).count(), 4);
         assert!(s[0] > 0, "the leader stays too");
     }
 }
@@ -762,14 +766,14 @@ mod scene {
     }
 
     fn roles(ts: &[&Task], shares: &[u8]) -> Vec<Option<Role>> {
-        parts(ts, shares, NOW)
+        parts(ts, shares)
             .into_iter()
             .map(|p| p.map(|p| p.role))
             .collect()
     }
 
     #[test]
-    fn the_leader_is_the_stage_and_each_other_takes_a_fitting_form() {
+    fn the_leader_leads_and_each_other_holds_a_level() {
         let (lead, big, small, music) = (
             task("ride", "trip"),
             task("standup", "agenda"),
@@ -781,28 +785,118 @@ mod scene {
         assert_eq!(
             r,
             vec![
-                Some(Role::Stage),
-                Some(Role::Block),
-                Some(Role::Glance),
+                Some(Role::Lead),
+                Some(Role::Large),
+                Some(Role::Small),
                 Some(Role::Ambient),
                 None
             ]
         );
+        let mut ask = task(crate::actions::CONFIRM, "");
+        ask.actions = vec!["Confirm", "Cancel"];
+        assert_eq!(
+            roles(&[&lead, &ask], &[90, 7])[1],
+            Some(Role::Large),
+            "an answer owed stays clear"
+        );
     }
 
     #[test]
-    fn what_needs_an_answer_or_runs_out_soon_stays_readable() {
-        let lead = task("reel", "media");
-        let mut ask = task(crate::actions::CONFIRM, "");
-        ask.actions = vec!["Confirm", "Cancel"];
-        let mut soon = task("shoe", "product");
-        soon.due_in(NOW, 120);
-        let r = roles(&[&lead, &ask, &soon], &[60, 7, 7]);
-        assert_eq!(r[1], Some(Role::Block), "facts and buttons stay clear");
+    fn smaller_means_fewer_pieces_and_time_only_with_a_real_deadline() {
+        use crate::scene::{Part, pieces};
+        let mut ride = task("ride", "trip");
+        ride.image = "driver";
+        ride.lines = vec!["KA 01".into()];
+        ride.actions = vec!["Call"];
+        ride.due_in(NOW, 240);
+        let at = |role| Part { role, near: None };
+        let lead = pieces(&ride, &at(Role::Lead), NOW);
+        let large = pieces(&ride, &at(Role::Large), NOW);
+        let small = pieces(&ride, &at(Role::Small), NOW);
+        assert!(
+            lead.len() > large.len() && large.len() > small.len(),
+            "{lead:?} {large:?} {small:?}"
+        );
         assert_eq!(
-            r[2],
-            Some(Role::Line),
-            "a near deadline is not a mere glance"
+            small,
+            vec!["time", "title"],
+            "a small ride is its arrival time"
+        );
+        // No deadline, no time piece: nothing invents a clock.
+        let mut post = task("feed", "social");
+        post.pieces = vec!["time", "title", "facts"];
+        post.lines = vec!["Neha ran 10K".into()];
+        assert!(!pieces(&post, &at(Role::Large), NOW).contains(&"time"));
+    }
+
+    #[test]
+    fn urgency_rises_in_place_from_general_facts() {
+        use crate::scene::heat;
+        let m = crate::moment::Moment::default();
+        let lead = task("reel", "media");
+        let mut ride = task("ride", "trip");
+        ride.due_in(NOW, 600);
+        let far = heat(&ride, &m, &lead, NOW);
+        let near = heat(&ride, &m, &lead, NOW + 540);
+        assert!(near > far && far > 0, "{far} {near}");
+        let plain = task("feed", "social");
+        assert_eq!(heat(&plain, &m, &lead, NOW), 0, "nothing urgent, no heat");
+        let mut alert = task("family", "message");
+        alert.now_level = true;
+        assert_eq!(heat(&alert, &m, &lead, NOW), 100);
+    }
+
+    #[test]
+    fn the_screen_changes_in_clear_steps_and_the_person_wins_at_once() {
+        use crate::calm::{Calm, DWELL, Slot};
+        let mut m = crate::moment::Moment {
+            tasks: vec![task("a", ""), task("b", ""), task("c", "")],
+            ..Default::default()
+        };
+        let slot = |id, role, share| Slot { id, role, share };
+        let first = vec![slot("a", Role::Lead, 60), slot("b", Role::Small, 40)];
+        let swapped = vec![slot("b", Role::Lead, 60), slot("a", Role::Small, 40)];
+        let mut calm = Calm::default();
+        assert_eq!(calm.settle(first.clone(), &m, NOW), first);
+        // Shares creeping inside the same arrangement do not move anything.
+        let creep = vec![slot("a", Role::Lead, 58), slot("b", Role::Small, 42)];
+        assert_eq!(calm.settle(creep, &m, NOW + 1), first);
+        // A new arrangement waits until it has held.
+        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 2), first);
+        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 2 + DWELL - 1), first);
+        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 2 + DWELL), swapped);
+        // Flipping back and forth never moves the screen.
+        for k in 0..20 {
+            let want = if k % 2 == 0 {
+                first.clone()
+            } else {
+                swapped.clone()
+            };
+            assert_eq!(calm.settle(want, &m, NOW + 100 + k), swapped);
+        }
+        // The person touching something changes it at once.
+        m.last_activity = Some(NOW + 200);
+        let touched = vec![slot("c", Role::Lead, 70), slot("b", Role::Small, 30)];
+        assert_eq!(calm.settle(touched.clone(), &m, NOW + 200), touched);
+    }
+
+    #[test]
+    fn what_the_person_uses_keeps_the_lead_until_an_alert() {
+        use crate::compose::{Device, compose};
+        let d = [Device {
+            id: 1,
+            kind: "phone".into(),
+        }];
+        let mut m = crate::replay::opening("morning", NOW);
+        m.apply_input("phone", "touch:reel", NOW);
+        // Minutes later the ride is close, but the reel the person is watching stays.
+        assert_eq!(compose(&m, &d, NOW + 120)[0].leader, "reel");
+        let ride = m.tasks.iter_mut().find(|t| t.id == "ride").unwrap();
+        ride.now_level = true;
+        assert_eq!(
+            compose(&m, &d, NOW + 121)[0].leader,
+            "ride",
+            "arrival breaks in"
         );
     }
 
@@ -813,17 +907,14 @@ mod scene {
         let mut shoe = task("shoe", "product");
         shoe.about = vec!["feather-run-3"];
         shoe.keywords = vec!["shoe"];
-        let p = parts(&[&reel, &shoe], &[70, 30], NOW);
+        let p = parts(&[&reel, &shoe], &[70, 30]);
         assert_eq!(p[1].as_ref().unwrap().near, Some("reel"));
         let n = notes(&[&reel, &shoe], NOW);
         assert_eq!(n["shoe"], "The shoe in this video.");
         // Once bought, it no longer joins the video.
         shoe.done_at = Some(NOW);
         assert_eq!(
-            parts(&[&reel, &shoe], &[70, 30], NOW)[1]
-                .as_ref()
-                .unwrap()
-                .near,
+            parts(&[&reel, &shoe], &[70, 30])[1].as_ref().unwrap().near,
             None
         );
         assert!(!notes(&[&reel, &shoe], NOW).contains_key("shoe"));
@@ -863,7 +954,7 @@ mod scene {
             .collect();
         let stages = all
             .iter()
-            .filter(|i| i.share > 0 && Role::of(i.role) == Role::Stage)
+            .filter(|i| i.share > 0 && Role::of(i.role) == Role::Lead)
             .count();
         assert_eq!(stages, 1);
         for i in all.iter().filter(|i| !i.image.is_empty()) {

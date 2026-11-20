@@ -1,18 +1,21 @@
-//! Phone and tablet screens as one scene.
+//! Phone and tablet screens as one scene, redrawn each moment from pieces of many apps.
 //!
-//! The hub decides everything about a moment: which activities show, how much of the
-//! screen each gets (`Item::share`), the part each plays (`Item::role`) and the lines that
-//! link them (`Item::note`). This module only paints that decision as a single picture.
-//! The leading activity's own visual (its map, its video, its product) fills the
-//! background and its words lead; the others float on the same scene with no boxes,
-//! borders or pills, each in the form the hub chose: a few lines, one line, a mark and a
-//! word, or a quiet line at the bottom. Everything is drawn from the screen's data and the
-//! app's pictures each frame; nothing is prepared in advance.
+//! The hub decides everything about a moment: which activities show, the level each holds
+//! (`Item::role`: lead, large, small, ambient), which of its app's pieces it brings
+//! (`Item::pieces`: an arrival time, a map, a photo, a price, a button), how urgent it is
+//! now (`Item::heat`) and the lines that link them (`Item::note`). This module only paints
+//! that decision as one picture. The leading activity's own visual (its map, its video,
+//! its product) is the scene's background; every other activity's pieces float on it in a
+//! place of their own: a corner, beside the leader's visual, a side of the screen, or
+//! sharing a band with another. Nothing is a card, a box or a row of a list, and no two
+//! activities are drawn from one template: each draws only the pieces it brought, so a
+//! smaller activity shows fewer pieces, not a smaller box.
 //!
 //! [`layout`] places each activity; the device animates between layouts, so activities
 //! grow, shrink, hand over the background and leave smoothly. [`paint`] draws the scene
-//! at given places. Costly effects follow `Ui::effects`, so a slow device keeps the same
-//! scene with less glow.
+//! at given places. Urgency is drawn in place (glow, warmth, weight), so the layout stays
+//! still while it rises. Costly effects follow `Ui::effects`, so a slow device keeps the
+//! same scene with less glow.
 
 use crate::font::Size;
 use crate::ui::Ui;
@@ -31,14 +34,17 @@ const TOP: i32 = 34;
 const BOTTOM: i32 = 64;
 /// Text inset from the screen's edges.
 const SIDE: i32 = 22;
-/// Space between floating activities: air instead of borders.
-const GAP: i32 = 14;
-const LINE_H: i32 = 50;
+/// Air between activities, instead of borders.
+const GAP: i32 = 16;
 const NEAR_H: i32 = 64;
-const GLANCE_H: i32 = 48;
 const AMBIENT_H: i32 = 26;
 const STAGE_MIN: i32 = 250;
-const BLOCK_MIN: i32 = 92;
+const LARGE_MIN: i32 = 104;
+/// A small activity with a picture of its own; one with words only.
+const SMALL_PIC_H: i32 = 80;
+const SMALL_H: i32 = 76;
+/// A small activity in a corner of the leader's visual.
+const CORNER: (i32, i32) = (150, 64);
 
 /// Where an activity sits, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,25 +77,44 @@ impl Rect {
     }
 }
 
-/// The role an item plays here. Items from an older hub carry no roles: the first is the
-/// stage and the rest float as lines.
+/// The level an item holds here. Items from an older hub carry no levels: the first leads
+/// and the rest are small.
 fn role(i: &Item, stage: &str) -> Role {
     if i.id == stage {
-        Role::Stage
+        Role::Lead
     } else {
         match Role::of(i.role) {
-            Role::Stage => Role::Block,
+            Role::Lead => Role::Large,
             r => r,
         }
     }
 }
 
-/// The activity whose visual fills the background: the shown one the hub made the stage,
+/// The pieces an item brings: the hub's choice, or for an older hub the usual few.
+fn pieces(i: &Item) -> Vec<&str> {
+    if !i.pieces.is_empty() {
+        return i.pieces.iter().map(String::as_str).collect();
+    }
+    let mut v = vec!["title", "facts", "actions"];
+    if !i.image.is_empty() {
+        v.insert(0, "picture");
+    }
+    v
+}
+
+/// The visual piece an item brings, if any: a picture, a video frame, a map or faces.
+fn visual_piece(i: &Item) -> Option<&str> {
+    pieces(i)
+        .into_iter()
+        .find(|p| matches!(*p, "picture" | "video" | "map" | "faces"))
+}
+
+/// The activity whose visual fills the background: the shown one the hub made the lead,
 /// or else the one with the largest share.
 fn stage_of(s: &Screen) -> &Item {
     let all = || std::iter::once(&s.leader).chain(&s.rest);
     all()
-        .find(|i| i.share > 0 && Role::of(i.role) == Role::Stage)
+        .find(|i| i.share > 0 && Role::of(i.role) == Role::Lead)
         .or_else(|| all().filter(|i| i.share > 0).max_by_key(|i| i.share))
         .unwrap_or(&s.leader)
 }
@@ -105,103 +130,188 @@ fn shown(s: &Screen) -> Vec<&Item> {
     v
 }
 
-/// Place every shown activity on a `w` x `h` scene. The stage comes first; what joins it
-/// sits right under it; then the others by share; small glances share rows; the ambient
-/// line sits just above Ask.
+/// One band of the flow below the leader: the activities in it and their widths (in
+/// thousandths of the screen), with the side the band starts from.
+struct Band<'a> {
+    items: Vec<(&'a Item, i32)>,
+    h: i32,
+    right: bool,
+}
+
+/// Close a band of small activities that have words only, side by side, split by share.
+fn flush<'a>(words: &mut Vec<&'a Item>, bands: &mut Vec<Band<'a>>, right: &mut bool) {
+    if words.is_empty() {
+        return;
+    }
+    let total: i32 = words.iter().map(|i| i.share.max(1) as i32).sum();
+    let items = if words.len() == 1 {
+        vec![(words[0], 720)]
+    } else {
+        words
+            .iter()
+            .map(|i| (*i, (i.share.max(1) as i32 * 1000 / total).clamp(380, 620)))
+            .collect()
+    };
+    bands.push(Band {
+        items,
+        h: SMALL_H,
+        right: *right,
+    });
+    *right = !*right;
+    words.clear();
+}
+
+/// Place every shown activity on a `w` x `h` scene, as one composition:
+/// - the leader's space at the top, as large as the rest allows;
+/// - what the leader is about joins it, just under its visual;
+/// - a small activity whose piece is a time can sit in the leader's top corner;
+/// - large activities take a full band; small ones with a picture take part of a band,
+///   alternating sides; small ones with words only share a band, split by share;
+/// - background audio is a quiet line above Ask.
 pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
     let stage = stage_of(s);
     let mut items = shown(s);
     items.sort_by(|a, b| b.share.cmp(&a.share).then(a.depth.cmp(&b.depth)));
-    let of = |r: Role| -> Vec<&Item> {
-        items
-            .iter()
-            .copied()
-            .filter(|i| i.id != stage.id && role(i, &stage.id) == r)
-            .collect()
-    };
+    let level = |i: &Item| role(i, &stage.id);
     let near: Vec<&Item> = items
         .iter()
         .copied()
-        .filter(|i| i.id != stage.id && i.near == stage.id && role(i, &stage.id) != Role::Ambient)
+        .filter(|i| i.id != stage.id && i.near == stage.id && level(i) != Role::Ambient)
         .collect();
-    let joined = |i: &&Item| near.iter().any(|n| n.id == i.id);
-    let mut blocks = of(Role::Block);
-    blocks.retain(|i| !joined(i));
-    let mut lines = of(Role::Line);
-    lines.retain(|i| !joined(i));
-    let mut glances = of(Role::Glance);
-    glances.retain(|i| !joined(i));
-    let ambient = of(Role::Ambient);
-    let per_row = if w >= 600 { 4 } else { 3 };
-    let glance_rows = glances.len().div_ceil(per_row) as i32;
-
-    let bottom = h - BOTTOM - if ambient.is_empty() { 0 } else { AMBIENT_H + 6 };
-    let fixed = near.len() as i32 * NEAR_H
-        + lines.len() as i32 * (LINE_H + GAP)
-        + glance_rows * (GLANCE_H + GAP)
-        + blocks.len() as i32 * GAP;
-    let flex = (bottom - TOP - fixed).max(STAGE_MIN);
-    // The stage and the blocks split what is left by their shares.
-    let weight = |i: &Item| i.share.max(1) as f32;
-    let total = weight(stage) + blocks.iter().map(|b| weight(b)).sum::<f32>();
-    let mut stage_h = (flex as f32 * weight(stage) / total) as i32;
-    let mut block_h: Vec<i32> = blocks
+    let ambient: Vec<&Item> = items
         .iter()
-        .map(|b| (flex as f32 * weight(b) / total) as i32)
+        .copied()
+        .filter(|i| level(i) == Role::Ambient)
         .collect();
-    for bh in &mut block_h {
-        if *bh < BLOCK_MIN {
-            stage_h -= BLOCK_MIN - *bh;
-            *bh = BLOCK_MIN;
+    let mut rest: Vec<&Item> = items
+        .iter()
+        .copied()
+        .filter(|i| {
+            i.id != stage.id && level(i) != Role::Ambient && !near.iter().any(|n| n.id == i.id)
+        })
+        .collect();
+    // Only a leader whose words sit low (under its video or photo) has a free top corner.
+    let corner = matches!(stage.form.as_str(), "media" | "product")
+        .then(|| {
+            rest.iter()
+                .position(|i| level(i) == Role::Small && pieces(i).first() == Some(&"time"))
+        })
+        .flatten()
+        .map(|k| rest.remove(k));
+
+    let mut bands: Vec<Band> = vec![];
+    let mut right = true;
+    let mut words: Vec<&Item> = vec![];
+    for i in &rest {
+        match (level(i), visual_piece(i)) {
+            (Role::Large, _) => {
+                flush(&mut words, &mut bands, &mut right);
+                bands.push(Band {
+                    items: vec![(i, 1000)],
+                    h: LARGE_MIN + i.share as i32,
+                    right,
+                });
+            }
+            (_, Some(_)) => {
+                flush(&mut words, &mut bands, &mut right);
+                bands.push(Band {
+                    items: vec![(i, 780)],
+                    h: SMALL_PIC_H,
+                    right,
+                });
+                right = !right;
+            }
+            _ => {
+                words.push(i);
+                if words.len() == 2 {
+                    flush(&mut words, &mut bands, &mut right);
+                }
+            }
         }
     }
-    stage_h = stage_h.max(STAGE_MIN.min(flex));
+    flush(&mut words, &mut bands, &mut right);
 
-    let mut out = vec![];
-    let mut y = TOP;
-    let full = |y: i32, h: i32| Rect { x: 0, y, w, h };
-    out.push((stage.id.clone(), full(y, stage_h)));
-    y += stage_h;
+    let bottom = h - BOTTOM - if ambient.is_empty() { 0 } else { AMBIENT_H + 6 };
+    let flow: i32 = bands.iter().map(|b| b.h + GAP).sum::<i32>() + near.len() as i32 * NEAR_H;
+    let stage_h = (bottom - TOP - flow).max(STAGE_MIN.min(bottom - TOP));
+    // If the flow does not fit, the large bands give way first.
+    let mut over = (TOP + stage_h + flow - bottom).max(0);
+    for b in bands.iter_mut().rev() {
+        let give = (b.h - SMALL_PIC_H).clamp(0, over);
+        b.h -= give;
+        over -= give;
+    }
+
+    let mut out = vec![(
+        stage.id.clone(),
+        Rect {
+            x: 0,
+            y: TOP,
+            w,
+            h: stage_h,
+        },
+    )];
+    if let Some(c) = corner {
+        out.push((
+            c.id.clone(),
+            Rect {
+                x: w - SIDE - CORNER.0,
+                y: TOP,
+                w: CORNER.0,
+                h: CORNER.1,
+            },
+        ));
+    }
+    let mut y = TOP + stage_h;
     for n in &near {
-        out.push((n.id.clone(), full(y, NEAR_H)));
+        out.push((
+            n.id.clone(),
+            Rect {
+                x: 0,
+                y,
+                w,
+                h: NEAR_H,
+            },
+        ));
         y += NEAR_H;
     }
-    for (b, bh) in blocks.iter().zip(block_h) {
+    for b in &bands {
         y += GAP;
-        out.push((b.id.clone(), full(y, bh)));
-        y += bh;
-    }
-    for l in &lines {
-        y += GAP;
-        out.push((l.id.clone(), full(y, LINE_H)));
-        y += LINE_H;
-    }
-    for row in glances.chunks(per_row) {
-        y += GAP;
-        let cw = (w - 2 * SIDE) / per_row as i32;
-        for (k, g) in row.iter().enumerate() {
-            let x = SIDE + k as i32 * cw;
+        let used: i32 = b.items.iter().map(|(_, k)| w * k / 1000).sum();
+        let mut x = if b.right { w - used } else { 0 };
+        for (i, k) in &b.items {
+            let bw = w * k / 1000;
             out.push((
-                g.id.clone(),
+                i.id.clone(),
                 Rect {
                     x,
                     y,
-                    w: cw,
-                    h: GLANCE_H,
+                    w: bw,
+                    h: b.h,
                 },
             ));
+            x += bw;
         }
-        y += GLANCE_H;
+        y += b.h;
     }
     for a in &ambient {
-        out.push((a.id.clone(), full(bottom + 3, AMBIENT_H)));
+        out.push((
+            a.id.clone(),
+            Rect {
+                x: 0,
+                y: bottom + 3,
+                w,
+                h: AMBIENT_H,
+            },
+        ));
     }
     out
 }
 
-/// Draw the scene with activities at the given places: the stage's visual behind
-/// everything, the activities on it, what changed at the top and Ask below. `stage` is
-/// the activity whose visual fills the background. Returns the touchable regions.
+/// Draw the scene with activities at the given places: the leader's visual behind
+/// everything, the other activities' pieces on it, what changed at the top and Ask below.
+/// `stage` is the activity whose visual fills the background. Returns the touchable
+/// regions.
 pub fn paint(
     ui: &mut Ui,
     placed: &[(&Item, Rect)],
@@ -216,25 +326,31 @@ pub fn paint(
     if let (Some(st), Some(r)) = (stage, stage_rect) {
         backdrop(ui, st, r);
     }
+    let st = stage.map_or("", |s| s.id.as_str());
+    // A trip on screen keeps its streets faintly under the whole scene, leading or not.
+    if let Some((trip, _)) = placed.iter().find(|(i, _)| i.form == "trip" && i.id != st) {
+        let (w, h) = (ui.w as f32, ui.h as f32);
+        streets(ui, trip, 0.0, 0.0, w, h, 10);
+    }
     for (item, r) in placed {
         if r.h < 6 || r.w < 6 {
             continue;
         }
-        let at_stage = stage.is_some_and(|st| st.id == item.id);
+        let level = role(item, st);
+        if item.heat > 0 && !matches!(level, Role::Lead | Role::Ambient) {
+            // Urgency glows in place, soft and unclipped, so it never shows an edge.
+            let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+            let a = 20 + item.heat as u32 * 70 / 100;
+            ui.glow(cx, cy, r.h as f32 * 1.1, warm(item.light, item.heat), a);
+        }
         let k = ui.s;
         ui.cv.clip = Some((r.x * k, r.y * k, r.w * k, r.h * k));
         hits.insert(0, touch(item, *r));
-        if at_stage {
-            stage_words(ui, item, *r, &mut hits);
-        } else {
-            let st = stage.map_or("", |s| s.id.as_str());
-            match role(item, st) {
-                _ if item.near == st && !st.is_empty() => near(ui, item, *r, &mut hits),
-                Role::Block | Role::Stage => block(ui, item, *r, &mut hits),
-                Role::Glance => glance(ui, item, *r),
-                Role::Ambient => ambient(ui, item, *r),
-                Role::Line => line(ui, item, *r, &mut hits),
-            }
+        match level {
+            Role::Lead => stage_words(ui, item, *r, &mut hits),
+            _ if item.near == st && !st.is_empty() => near(ui, item, *r, &mut hits),
+            Role::Ambient => ambient(ui, item, *r),
+            level => group(ui, item, *r, level, &mut hits),
         }
         ui.cv.clip = None;
     }
@@ -361,13 +477,13 @@ fn backdrop(ui: &mut Ui, st: &Item, r: Rect) {
     // Below the stage the scene settles into the calm base.
     let s = ui.s;
     let end = (r.y + r.h) * s;
-    ui.cv.fade_rows(end - 90 * s, end + 30 * s, BASE, 225);
+    ui.cv.fade_rows(end - 90 * s, end + 30 * s, BASE, 200);
     let below = end + 30 * s;
     let (cw, ch) = (ui.cv.w, ui.cv.h);
-    ui.cv.fill_rect(0, below, cw, ch - below, BASE, 225);
+    ui.cv.fill_rect(0, below, cw, ch - below, BASE, 200);
     if st.form == "trip" {
         // The map stays faintly under everything while the ride is on.
-        streets(ui, st, 0.0, (r.y + r.h) as f32, w, h, 6);
+        streets(ui, st, 0.0, (r.y + r.h) as f32, w, h, 10);
     }
 }
 
@@ -633,73 +749,220 @@ fn text_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     actions(ui, i, x, by, w, hits);
 }
 
-// ---- Activities floating on the scene ---------------------------------------------------
+// ---- Activities on the scene: each draws only the pieces it brought ---------------------
 
-/// A few lines of its own: a mark, its title and time, its words, its link and actions.
-fn block(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
-    let x = SIDE;
-    let w = r.w - 2 * SIDE;
-    let mut y = r.y + 4;
-    let thumb = matches!(i.form.as_str(), "trip" | "media" | "product") || !i.image.is_empty();
-    let tw = if thumb { w - 96 } else { w };
-    if thumb {
-        let size = (r.h - 16).min(72);
-        visual(
+/// An activity's light warmed toward amber as its urgency rises.
+fn warm(light: u32, heat: u8) -> u32 {
+    crate::canvas::mix(light, AMBER, heat as u32 * 255 / 100)
+}
+
+/// A large or small activity in its place: its visual piece on the outer side (the side
+/// of the screen its place touches), its other pieces beside it in the order the hub gave,
+/// at sizes that follow its level. Its urgency glows in place behind it.
+fn group(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
+    let large = level == Role::Large;
+    let all = pieces(i);
+    let vis = visual_piece(i);
+    let on_right = r.x > 0 && r.x + r.w >= ui.w - 1;
+    let vs = if large {
+        (r.h - 12).clamp(56, 120)
+    } else {
+        (r.h - 16).clamp(40, 60)
+    };
+    let (mut x, mut w) = (r.x + SIDE, r.w - 2 * SIDE);
+    if let Some(v) = vis {
+        let vx = if on_right {
+            r.x + r.w - SIDE - vs
+        } else {
+            r.x + SIDE
+        };
+        piece_visual(
             ui,
             i,
+            v,
             Rect {
-                x: r.w - SIDE - 84,
-                y: r.y + 6,
-                w: 84,
-                h: size,
+                x: vx,
+                y: r.y + (r.h - vs) / 2,
+                w: vs,
+                h: vs,
             },
         );
+        w -= vs + 14;
+        if !on_right {
+            x += vs + 14;
+        }
     }
-    if i.form == "trip"
-        && let Some(left) = i.deadline_in
-    {
-        y += big_time(ui, left, x, y, Size::Title);
+    let mut y = r.y + 4;
+    let bottom = r.y + r.h - 2;
+    let strong = 215 + i.heat as u32 * 40 / 100;
+    for p in all.iter().filter(|p| Some(**p) != vis) {
+        if y >= bottom - 8 {
+            break;
+        }
+        match *p {
+            "time" => {
+                if let Some(left) = i.deadline_in {
+                    let size = if large { Size::Title } else { Size::Body };
+                    y += big_time(ui, left, x, y, size) - 4;
+                }
+            }
+            "title" => {
+                let size = if large { Size::Lead } else { Size::Body };
+                let rows = if large {
+                    ui.wrap(size, &i.title, w).into_iter().take(2).collect()
+                } else {
+                    vec![ui.fit(size, &i.title, w)]
+                };
+                for l in rows {
+                    ui.text(size, x, y, &l, FG, strong);
+                    y += ui.lh(size);
+                }
+                if !i.note.is_empty() {
+                    let t = ui.fit(Size::Small, &i.note, w);
+                    ui.text(Size::Small, x, y, &t, NOTE, 240);
+                    y += ui.lh(Size::Small) + 2;
+                }
+            }
+            "facts" => {
+                let (price, facts) = price(i);
+                let mut text: Vec<String> = price.into_iter().collect();
+                text.extend(facts);
+                let keep = if large { text.len() } else { 1 };
+                let end = if all.contains(&"actions") {
+                    bottom - ui.lh(Size::Body) - 4
+                } else {
+                    bottom
+                };
+                y = lines(
+                    ui,
+                    Size::Small,
+                    &text[..keep.min(text.len())],
+                    x,
+                    y,
+                    w,
+                    end,
+                    DIM,
+                    240,
+                );
+            }
+            "actions" => {
+                let ay = (bottom - ui.lh(Size::Body) - 2).max(y);
+                let mut lx = x;
+                for a in &i.actions {
+                    if lx + ui.width(Size::Body, a) > x + w {
+                        break;
+                    }
+                    lx += link(ui, i, a, lx, ay, hits) + 22;
+                }
+                y = ay + ui.lh(Size::Body);
+            }
+            "voice" => {
+                waves(ui, i, x, y + 2, w.min(90), 14);
+                y += 20;
+            }
+            _ => {}
+        }
     }
-    for l in ui.wrap(Size::Lead, &i.title, tw).iter().take(2) {
-        ui.text(Size::Lead, x, y, l, FG, 250);
-        y += ui.lh(Size::Lead);
-    }
-    let acts = !i.actions.is_empty();
-    let bottom = r.y + r.h - if acts { 8 + ui.lh(Size::Body) } else { 2 };
-    let (price, facts) = if i.form == "product" {
-        price(i)
-    } else {
-        (None, i.lines.clone())
-    };
-    let mut text = vec![];
-    if let Some(p) = price {
-        text.push(p);
-    }
-    text.extend(facts);
-    y = lines(ui, Size::Small, &text, x, y + 2, tw, bottom - 4, DIM, 240);
-    note(ui, i, x, y, tw, bottom);
-    if let Some(left) = i.deadline_in.filter(|_| i.form != "trip") {
-        let t = countdown(left);
-        let soon = left < 300;
-        let lw = ui.width(Size::Small, &t);
-        ui.text(
-            Size::Small,
-            x + tw - lw,
-            r.y + 8,
-            &t,
-            if soon { AMBER } else { DIM },
-            240,
+    // A real deadline, and only then, drains along the activity's edge.
+    if let (Some(_), Some(p)) = (i.deadline_in, progress(i)) {
+        let k = ui.s;
+        let ew = ((w as f32) * (1.0 - p)) as i32;
+        let c = warm(i.light, i.heat);
+        ui.cv.round_rect(
+            x * k,
+            (r.y + r.h - 2) * k,
+            ew.max(2) * k,
+            k,
+            k,
+            c,
+            40 + i.heat as u32 * 2,
         );
     }
-    if acts {
-        let mut lx = x;
-        let ly = r.y + r.h - 4 - ui.lh(Size::Body);
-        for a in &i.actions {
-            if lx + ui.width(Size::Body, a) > x + w {
-                break;
-            }
-            lx += link(ui, i, a, lx, ly, hits) + 22;
+}
+
+/// A visual piece drawn at any size: the app's picture, its video frame with how far it
+/// played, a small live map with the car on its route, or the faces of the people in it.
+fn piece_visual(ui: &mut Ui, i: &Item, piece: &str, r: Rect) {
+    match piece {
+        "map" => {
+            streets(ui, i, r.x as f32, r.y as f32, r.w as f32, r.h as f32, 40);
+            visual(
+                ui,
+                &Item {
+                    image: String::new(),
+                    ..i.clone()
+                },
+                r,
+            );
         }
+        "faces" => faces(ui, i, r),
+        "video" => {
+            visual(ui, i, r);
+            let k = ui.s;
+            let played = progress(i).unwrap_or(0.52);
+            let (bx, by, bw) = (r.x + 6, r.y + r.h - 4, r.w - 12);
+            ui.cv.round_rect(bx * k, by * k, bw * k, k, k, FG, 70);
+            ui.cv.round_rect(
+                bx * k,
+                by * k,
+                ((bw as f32 * played) as i32).max(1) * k,
+                k,
+                k,
+                FG,
+                230,
+            );
+        }
+        _ => visual(ui, i, r),
+    }
+}
+
+/// The people in an activity, as overlapping lit circles with their initials, from the
+/// names its lines start with ("Neha ran 10K", "Dev: who's in").
+fn faces(ui: &mut Ui, i: &Item, r: Rect) {
+    let names: Vec<char> = i
+        .lines
+        .iter()
+        .filter_map(|l| l.chars().next().filter(|c| c.is_alphabetic()))
+        .take(3)
+        .collect();
+    let rad = (r.h as f32 * 0.24).clamp(9.0, 22.0);
+    let cy = (r.y + r.h / 2) as f32;
+    let mut s = Seed::new(&i.id);
+    for (k, c) in names.iter().enumerate() {
+        let cx = r.x as f32 + rad + k as f32 * rad * 1.3;
+        let hue = crate::canvas::mix(i.light, 0x5aa9ff, (s.next() * 200.0) as u32);
+        ui.arc(
+            cx,
+            cy,
+            rad / 2.0,
+            rad,
+            0.0,
+            TAU,
+            crate::canvas::mix(BASE, hue, 140),
+            255,
+        );
+        ui.arc(cx, cy, rad, 1.5, 0.0, TAU, BASE, 255);
+        let t = c.to_string();
+        let tw = ui.width(Size::Small, &t);
+        ui.text(
+            Size::Small,
+            cx as i32 - tw / 2,
+            cy as i32 - ui.lh(Size::Small) / 2,
+            &t,
+            FG,
+            250,
+        );
+    }
+}
+
+/// A short voice wave in the activity's light: something is being read or played.
+fn waves(ui: &mut Ui, i: &Item, x: i32, y: i32, w: i32, h: i32) {
+    let mut s = Seed::new(&i.id);
+    let mut bx = x;
+    while bx < x + w {
+        let bh = ((h as f32) * (0.25 + 0.75 * s.next())) as i32;
+        ui.round(bx, y + (h - bh) / 2, 2, bh.max(2), 1, i.light, 220);
+        bx += 5;
     }
 }
 
@@ -770,89 +1033,6 @@ fn near(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
             255,
         );
     }
-}
-
-/// One line: a mark, what it is with its most useful words, and one action or its time.
-fn line(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
-    let x = SIDE;
-    let right = r.w - SIDE;
-    mark(ui, i, x + 12, r.y + r.h / 2, 12.0);
-    let tx = x + 36;
-    let tail_w = match (i.actions.first(), i.deadline_in) {
-        (Some(a), _) => {
-            let aw = ui.width(Size::Body, a);
-            link(
-                ui,
-                i,
-                a,
-                right - aw,
-                r.y + (r.h - ui.lh(Size::Body)) / 2,
-                hits,
-            );
-            aw + 16
-        }
-        (None, Some(left)) => {
-            let t = countdown(left);
-            let tw = ui.width(Size::Small, &t);
-            let c = if left < 300 { AMBER } else { DIM };
-            ui.text(
-                Size::Small,
-                right - tw,
-                r.y + (r.h - ui.lh(Size::Small)) / 2,
-                &t,
-                c,
-                240,
-            );
-            tw + 16
-        }
-        _ => 0,
-    };
-    let room = right - tx - tail_w;
-    let sub = if i.note.is_empty() {
-        i.lines.first().cloned().unwrap_or_default()
-    } else {
-        i.note.clone()
-    };
-    let two = !sub.is_empty();
-    let ty = if two {
-        r.y + 4
-    } else {
-        r.y + (r.h - ui.lh(Size::Body)) / 2
-    };
-    let t = ui.fit(Size::Body, &i.title, room);
-    ui.text(Size::Body, tx, ty, &t, FG, 245);
-    if two {
-        let s = ui.fit(Size::Small, &sub, room);
-        let c = if i.note.is_empty() { DIM } else { NOTE };
-        ui.text(Size::Small, tx, ty + ui.lh(Size::Body) + 1, &s, c, 235);
-    }
-}
-
-/// A mark and one word or number: the least it can say and still be useful.
-fn glance(ui: &mut Ui, i: &Item, r: Rect) {
-    let cy = r.y + r.h / 2;
-    mark(ui, i, r.x + 12, cy, 12.0);
-    let word = match (i.deadline_in, i.form.as_str()) {
-        (Some(left), _) => countdown(left),
-        (None, "product") => price(i).0.unwrap_or_else(|| first_word(&i.title)),
-        _ => first_word(&i.title),
-    };
-    let t = ui.fit(Size::Body, &word, r.w - 40);
-    ui.text(
-        Size::Body,
-        r.x + 32,
-        cy - ui.lh(Size::Body) / 2,
-        &t,
-        FG,
-        230,
-    );
-}
-
-fn first_word(t: &str) -> String {
-    t.split([' ', ':'])
-        .find(|w| !w.is_empty())
-        .unwrap_or("")
-        .to_string()
 }
 
 /// Background audio: level bars and a quiet line.

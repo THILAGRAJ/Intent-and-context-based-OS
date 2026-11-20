@@ -18,6 +18,8 @@ fn screen() -> Screen {
             near: String::new(),
             note: "The shoe in this video.".into(),
             image: "shoe".into(),
+            pieces: vec!["picture".into(), "title".into(), "actions".into()],
+            heat: 40,
         },
         rest: vec![Item {
             id: "ride".into(),

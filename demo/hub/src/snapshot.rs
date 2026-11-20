@@ -49,6 +49,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     let start = 1_000_000;
     let mut m = Moment::default();
     let mut images = Images::new();
+    let mut calm = crate::calm::Calm::default();
     for at in 0..=until {
         let now = start + at;
         for e in events.iter().filter(|e| e.at == at) {
@@ -73,13 +74,14 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                 }
             }
         }
-        if !shots.iter().any(|s| s.0 == at) {
-            continue;
-        }
+        // The phone's screen settles every second, as on a real device.
         let Some(s) = compose(&m, &devices, now).into_iter().next() else {
             continue;
         };
-        let screen = crate::hub::to_link(&s, "phone", &m, now);
+        let screen = crate::hub::to_link_calm(&s, "phone", &m, now, &mut calm);
+        if !shots.iter().any(|s| s.0 == at) {
+            continue;
+        }
         for i in std::iter::once(&screen.leader).chain(&screen.rest) {
             if let Some(img) = crate::images::get(&i.image).and_then(fabric_render::image::decode) {
                 images.insert(i.image.clone(), img);

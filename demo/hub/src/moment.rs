@@ -39,6 +39,9 @@ pub struct Task {
     pub mentions: Vec<&'static str>,
     /// The app's picture for it ("" if none): a product shot, a video frame, a face.
     pub image: &'static str,
+    /// The app's pieces, most important first (see `scene::pieces`); empty means the
+    /// usual ones for its form.
+    pub pieces: Vec<&'static str>,
 }
 
 impl Task {
@@ -63,6 +66,7 @@ impl Task {
             about: vec![],
             mentions: vec![],
             image: "",
+            pieces: vec![],
         }
     }
 
