@@ -118,9 +118,15 @@ pub fn pieces(t: &Task, part: &Part, now: u64) -> Vec<&'static str> {
         _ => true,
     };
     let mut out: Vec<&'static str> = listed.into_iter().filter(|p| has(p)).collect();
+    // A picture says a lot in little space, so leading with one costs no words.
+    let pictured = out
+        .first()
+        .is_some_and(|p| matches!(*p, "picture" | "video" | "map" | "faces"));
     // Whatever else gives way, an answer the person owes keeps its buttons.
     let owes = t.id == crate::actions::CONFIRM || t.done_at.is_some();
-    out.truncate(room(part.role, part.near.is_some()));
+    out.truncate(
+        room(part.role, part.near.is_some()) + usize::from(pictured && part.role == Role::Small),
+    );
     if owes && !t.actions.is_empty() && !out.contains(&"actions") {
         out.push("actions");
     }

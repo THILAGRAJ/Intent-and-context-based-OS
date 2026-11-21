@@ -190,8 +190,8 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
             i.id != stage.id && level(i) != Role::Ambient && !near.iter().any(|n| n.id == i.id)
         })
         .collect();
-    // Only a leader whose words sit low (under its video or photo) has a free top corner.
-    let corner = matches!(stage.form.as_str(), "media" | "product")
+    // Only a leader whose words sit low, under its video, has a free top corner.
+    let corner = (stage.form == "media")
         .then(|| {
             rest.iter()
                 .position(|i| level(i) == Role::Small && pieces(i).first() == Some(&"time"))
@@ -670,12 +670,26 @@ fn media_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
         230,
     );
     y += 10;
-    y = lines(ui, Size::Small, &i.lines, x, y, w, r.y + r.h - 4, FG, 200);
-    note(ui, i, x, y, w, r.y + r.h);
+    // Its action sits with the video's own controls, leaving the top corner free.
+    let aw = i
+        .actions
+        .first()
+        .map_or(0, |a| ui.width(Size::Body, a) + 16);
     if let Some(a) = i.actions.first() {
-        let aw = ui.width(Size::Body, a);
-        link(ui, i, a, r.w - SIDE - aw, r.y + 10, hits);
+        link(ui, i, a, r.w - SIDE - aw + 16, y, hits);
     }
+    y = lines(
+        ui,
+        Size::Small,
+        &i.lines,
+        x,
+        y,
+        w - aw,
+        r.y + r.h - 4,
+        FG,
+        200,
+    );
+    note(ui, i, x, y, w, r.y + r.h);
 }
 
 fn product_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
@@ -803,7 +817,18 @@ fn group(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
             "time" => {
                 if let Some(left) = i.deadline_in {
                     let size = if large { Size::Title } else { Size::Body };
-                    y += big_time(ui, left, x, y, size) - 4;
+                    let th = big_time(ui, left, x, y, size);
+                    // A real deadline, and only then, drains right under its own number.
+                    if let Some(p) = progress(i) {
+                        let k = ui.s;
+                        let tw = ui.width(size, &left.div_ceil(60).to_string()) + 30;
+                        let c = warm(i.light, i.heat);
+                        let a = 90 + i.heat as u32 * 160 / 100;
+                        let bw = ((tw as f32) * (1.0 - p)) as i32;
+                        ui.cv
+                            .round_rect(x * k, (y + th - 3) * k, bw.max(2) * k, k, k, c, a);
+                    }
+                    y += th + 2;
                 }
             }
             "title" => {
@@ -862,21 +887,6 @@ fn group(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
             }
             _ => {}
         }
-    }
-    // A real deadline, and only then, drains along the activity's edge.
-    if let (Some(_), Some(p)) = (i.deadline_in, progress(i)) {
-        let k = ui.s;
-        let ew = ((w as f32) * (1.0 - p)) as i32;
-        let c = warm(i.light, i.heat);
-        ui.cv.round_rect(
-            x * k,
-            (r.y + r.h - 2) * k,
-            ew.max(2) * k,
-            k,
-            k,
-            c,
-            40 + i.heat as u32 * 2,
-        );
     }
 }
 

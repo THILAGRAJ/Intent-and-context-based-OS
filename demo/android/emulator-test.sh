@@ -98,7 +98,7 @@ until_shown() {
     exit 1
 }
 tap() {
-    at=$(targets | grep " target $1 " | tail -n 1 | awk '{print $(NF-1), $NF}')
+    at=$(targets | grep " target $1 " | tail -n 1 | awk '{print $(NF-2), $(NF-1)}')
     if [ -z "$at" ]; then
         echo "nothing to tap for $1 on the screen"
         adb logcat -d -s fabric
@@ -109,8 +109,18 @@ tap() {
     sleep 1
     on_screen "after tapping $1"
 }
+# The activity holding the most of the screen: the one that leads.
+leader() {
+    targets | awk '/ target touch:/ { if ($NF > best) { best = $NF; id = $(NF - 3) } } END { print id }'
+}
 tap touch:reel # watch the reel: it takes the scene, and the shoe in it joins
 sleep 5
+# A small activity the person touches leads at once.
+if [ "$(leader)" != touch:reel ]; then
+    echo "touching the reel did not bring it forward: $(leader) leads"
+    adb logcat -d -s fabric
+    exit 1
+fi
 tap act:shoe:Buy # buy the shoe from the video: Fabric asks first, showing the price
 sleep 5
 tap act:confirm:Confirm

@@ -8,5 +8,5 @@
 0	notify	id=music	app=Music	form=audio	title=Morning run mix	importance=1	light=5affc8	fits=watch|phone	keywords=music|song	lines=Track 4 · in your earbuds
 0	notify	id=weather	app=Weather	form=info	title=Office: 24°, clear	importance=1	light=7fd4ff	keywords=weather|rain	lines=No rain until evening
 60	notify	id=feed	app=Social	form=social	title=Run Club	importance=4	light=ff7ab8	fits=phone|tablet	keywords=feed|club|posts	actions=Open	lines=Neha ran 10K in 48 min|Arjun shared a new route|Dev: who's in for Sunday?
-90	update	id=ride	title=Gate 2	due=40	now=yes	actions=Tip|Call	lines=KA 01 AB 4321 · Ravi|Walk 2 min to Room 4B after drop-off
+90	update	id=ride	title=Gate 2	due=40	now=yes	actions=Tip|Call	lines=KA 01 AB 4321 · Ravi|Fare ₹312, paid by UPI|Walk 2 min to Room 4B after drop-off
 125	done	id=ride
