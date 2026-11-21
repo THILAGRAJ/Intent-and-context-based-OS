@@ -300,7 +300,8 @@ struct Window {
 
 impl Display for Window {
     /// Log where each tappable place is on the panel, so the emulator test can touch the
-    /// screen like a person (`adb shell input tap`). Only ids and positions, no content.
+    /// screen like a person (`adb shell input tap`), and the area each takes, so it can tell
+    /// which activity leads. Only ids, positions and sizes, no content.
     fn targets(&mut self, hits: &[Hit]) {
         let Some(fit) = &self.fit else { return };
         if hits == self.targets.as_slice() {
@@ -311,7 +312,7 @@ impl Display for Window {
         for h in hits {
             let k = self.scale;
             let (x, y) = fit.to_panel((h.x + h.w / 2) * k, (h.y + h.h / 2) * k);
-            log(&format!("target {} {x} {y}", h.input));
+            log(&format!("target {} {x} {y} {}", h.input, h.w * h.h));
         }
     }
 

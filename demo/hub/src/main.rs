@@ -9,6 +9,7 @@
 mod actions;
 mod ai;
 mod apps;
+mod calm;
 mod compose;
 mod gate;
 mod hub;

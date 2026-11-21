@@ -103,6 +103,7 @@ fn patch(t: &mut Task, f: &BTreeMap<String, String>, now: u64) {
             "about" => t.about = list(v),
             "mentions" => t.mentions = list(v),
             "image" => t.image = intern(v),
+            "pieces" => t.pieces = list(v),
             "importance" => t.importance = v.parse::<u32>().unwrap_or(t.importance).min(9),
             "light" => t.light = u32::from_str_radix(v, 16).unwrap_or(t.light) & 0xff_ffff,
             "now" => t.now_level = v == "yes",

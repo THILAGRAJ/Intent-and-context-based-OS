@@ -28,6 +28,8 @@ struct Device {
     stream: SecureWriter,
     /// Pictures this device already has.
     images: std::collections::HashSet<String>,
+    /// What this device shows, kept so its screen changes only in clear steps.
+    calm: crate::calm::Calm,
 }
 
 pub struct Hub {
@@ -68,6 +70,7 @@ impl Hub {
                 key,
                 stream,
                 images: Default::default(),
+                calm: Default::default(),
             });
         }
         Self::refresh(&mut g);
@@ -197,7 +200,7 @@ impl Hub {
                 let Some(s) = screens.iter().find(|s| s.device == d.id) else {
                     return true;
                 };
-                let screen = to_link(s, &d.kind, moment, t);
+                let screen = to_link_calm(s, &d.kind, moment, t, &mut d.calm);
                 send_images(d, &screen).is_ok() && send(&mut d.stream, &Msg::Screen(screen)).is_ok()
             });
             if g.devices.len() == before {
@@ -238,34 +241,58 @@ fn send_images(d: &mut Device, screen: &Screen) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A composed screen as the link message a device draws from.
+/// A composed screen as the link message a device draws from, without memory of what
+/// the device showed before.
+#[cfg(test)]
 pub fn to_link(s: &compose::Screen, kind: &str, m: &Moment, now: u64) -> Screen {
-    let task = |id: &str| {
-        m.tasks
-            .iter()
-            .find(|t| t.id == id)
-            .expect("composed task exists")
-    };
+    to_link_calm(s, kind, m, now, &mut crate::calm::Calm::default())
+}
+
+/// A composed screen as the link message a device draws from. The scheduler's wanted
+/// arrangement goes through the device's `calm`, so the screen changes in clear steps.
+pub fn to_link_calm(
+    s: &compose::Screen,
+    kind: &str,
+    m: &Moment,
+    now: u64,
+    calm: &mut crate::calm::Calm,
+) -> Screen {
+    use crate::calm::Slot;
+    let task = |id: &str| m.tasks.iter().find(|t| t.id == id);
     let all: Vec<&crate::moment::Task> = std::iter::once(s.leader)
         .chain(s.rest.iter().map(|p| p.task))
-        .map(task)
+        .filter_map(task)
         .collect();
     let share = crate::space::shares(&all, kind, now);
-    let share_of = |id: &str| all.iter().position(|t| t.id == id).map_or(0, |i| share[i]);
-    let parts = crate::scene::parts(&all, &share, now);
-    let shown: Vec<&crate::moment::Task> = all
+    let parts = crate::scene::parts(&all, &share);
+    let want: Vec<Slot> = all
         .iter()
         .zip(&parts)
-        .filter(|(_, p)| p.is_some())
-        .map(|(t, _)| *t)
+        .zip(&share)
+        .filter_map(|((t, p), &share)| {
+            p.as_ref().map(|p| Slot {
+                id: t.id,
+                role: p.role,
+                share,
+            })
+        })
         .collect();
+    let slots = calm.settle(want, m, now);
+    let shown: Vec<&crate::moment::Task> = slots.iter().filter_map(|s| task(s.id)).collect();
+    let Some(&leader) = shown.first() else {
+        return Screen::default();
+    };
     let notes = crate::weave::notes(&shown, now);
-    let item = |id: &str, depth: u8, leads_on: Option<&String>| {
-        let t = task(id);
-        let part = all
-            .iter()
-            .position(|x| x.id == id)
-            .and_then(|i| parts[i].clone());
+    let depth_of = |id: &str| s.rest.iter().find(|p| p.task == id);
+    let item = |slot: &Slot, depth: u8| {
+        let t = task(slot.id).expect("shown task exists");
+        let part = crate::scene::Part {
+            role: slot.role,
+            near: (slot.role != fabric_link::Role::Lead
+                && t.done_at.is_none()
+                && crate::scene::featured_in(t, leader))
+            .then_some(leader.id),
+        };
         Item {
             id: t.id.into(),
             title: t.title.clone(),
@@ -277,21 +304,28 @@ pub fn to_link(s: &compose::Screen, kind: &str, m: &Moment, now: u64) -> Screen 
                 .map(|d| d.saturating_sub(now).min(u32::MAX as u64 - 1) as u32),
             window: t.window.min(u32::MAX as u64) as u32,
             depth,
-            leads_on: leads_on.cloned().unwrap_or_default(),
+            leads_on: depth_of(t.id)
+                .and_then(|p| p.leads_on.clone())
+                .unwrap_or_default(),
             form: t.form.into(),
-            share: share_of(id),
-            role: part.as_ref().map_or(fabric_link::Role::Line, |p| p.role) as u8,
-            near: part.and_then(|p| p.near).unwrap_or_default().into(),
+            share: slot.share,
+            role: slot.role as u8,
+            near: part.near.unwrap_or_default().into(),
             note: notes.get(t.id).cloned().unwrap_or_default(),
             image: t.image.into(),
+            pieces: crate::scene::pieces(t, &part, now)
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            heat: crate::scene::heat(t, m, leader, now),
         }
     };
     Screen {
-        leader: item(s.leader, 0, None),
-        rest: s
-            .rest
+        leader: item(&slots[0], 0),
+        rest: slots[1..]
             .iter()
-            .map(|p| item(p.task, p.depth.min(255) as u8, p.leads_on.as_ref()))
+            .enumerate()
+            .map(|(n, slot)| item(slot, (n + 1).min(255) as u8))
             .collect(),
         held: s.held.min(u16::MAX as usize) as u16,
         cause: m.cause.clone(),

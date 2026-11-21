@@ -188,9 +188,9 @@ fn shaped() -> Screen {
     s.rest[1].form = "media".into();
     s.leader.share = 34;
     s.rest[0].share = 24;
-    s.rest[0].role = Role::Block as u8;
+    s.rest[0].role = Role::Large as u8;
     s.rest[1].share = 9;
-    s.rest[1].role = Role::Glance as u8;
+    s.rest[1].role = Role::Small as u8;
     s.rest.push(Item {
         id: "music".into(),
         title: "Morning run mix".into(),
@@ -208,7 +208,7 @@ fn shaped() -> Screen {
         lines: vec!["Suggested reply: Yes".into()],
         depth: 2,
         share: 12,
-        role: Role::Line as u8,
+        role: Role::Small as u8,
         ..Item::default()
     });
     s
@@ -265,8 +265,9 @@ fn the_scene_flows_from_the_stage_down_to_the_ambient_line() {
     let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
     assert_eq!(placed[0].0, "shoe", "the stage comes first");
     assert!(r("shoe").h > r("ride").h);
-    // A glance is small and sits in a row; the ambient line sits just above Ask.
-    assert!(r("reel").w < 160 && r("reel").h < 60);
+    // Small activities with words only share a band; the ambient line sits above Ask.
+    assert_eq!(r("reel").y, r("arun").y, "side by side");
+    assert!(r("reel").w < 360 && r("reel").w + r("arun").w <= 360);
     assert!(r("music").y > 640 && r("music").h < 40);
     let mut ys: Vec<(i32, i32)> = placed
         .iter()
@@ -342,5 +343,42 @@ fn drawing_scales_with_the_panel() {
     assert!(
         bright(&three) > 5 * bright(&one),
         "text is drawn at full density"
+    );
+}
+
+#[test]
+fn activities_never_line_up_as_a_list() {
+    // Four activities under a leader: they must not all start at one edge with one width,
+    // as rows of a list would.
+    let mut s = shaped();
+    s.rest[1].role = Role::Small as u8;
+    s.rest[1].image = "runner".into();
+    s.rest[1].pieces = vec!["video".into(), "title".into()];
+    s.rest.push(Item {
+        id: "feed".into(),
+        title: "Run Club".into(),
+        form: "social".into(),
+        lines: vec!["Neha ran 10K".into()],
+        pieces: vec!["faces".into(), "title".into()],
+        share: 10,
+        role: Role::Small as u8,
+        depth: 4,
+        ..Item::default()
+    });
+    let places = crate::scene::layout(&s, 360, 760);
+    let others: Vec<_> = places
+        .iter()
+        .filter(|(id, _)| id != "shoe" && id != "music")
+        .map(|(_, r)| (r.x, r.w))
+        .collect();
+    assert!(others.len() >= 3, "{places:?}");
+    let first = others[0];
+    assert!(
+        others.iter().any(|o| *o != first),
+        "every activity in the same full-width row: {places:?}"
+    );
+    assert!(
+        others.iter().any(|(x, _)| *x > 0),
+        "something sits off the left edge: {places:?}"
     );
 }

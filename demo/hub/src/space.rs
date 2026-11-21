@@ -14,13 +14,14 @@ pub const DONE_SHOWN: u64 = 15;
 /// No shown activity is smaller than this share.
 const MIN: f32 = 7.0;
 
-/// How many activities a kind of device shows at once.
-fn room(kind: &str) -> usize {
+/// How many activities a kind of device shows at once: what fits the screen and what a
+/// person can follow at a time. Background audio is a footer line and is not counted.
+pub fn room(kind: &str) -> usize {
     match kind {
         "watch" => 1,
         "tv" => 3,
-        "phone" => 5,
-        _ => 6,
+        "phone" => 4,
+        _ => 5,
     }
 }
 
@@ -57,7 +58,11 @@ pub fn shares(tasks: &[&Task], kind: &str, now: u64) -> Vec<u8> {
         .collect();
     let mut order: Vec<usize> = (0..tasks.len()).filter(|&i| w[i] > 0.0).collect();
     order.sort_by(|&a, &b| w[b].total_cmp(&w[a]).then(a.cmp(&b)));
-    order.truncate(room(kind));
+    let mut counted = 0;
+    order.retain(|&i| {
+        counted += usize::from(tasks[i].form != "audio");
+        counted <= room(kind)
+    });
     // The leader is always shown, and so is anything that can still be undone.
     let pinned = (0..tasks.len())
         .filter(|&i| w[i] > 0.0 && (i == 0 || (tasks[i].done_at.is_some() && undoable(tasks[i]))));

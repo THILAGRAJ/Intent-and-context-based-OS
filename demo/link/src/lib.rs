@@ -44,21 +44,27 @@ pub struct Item {
     pub note: String,
     /// The name of a picture from the app ("" if none), sent once as [`Msg::Image`].
     pub image: String,
+    /// The pieces of the app to draw, most important first ("time", "map", "picture",
+    /// "video", "title", "facts", "actions", "faces", "voice"). The hub keeps as many as the
+    /// level allows; a device skips names it does not know.
+    pub pieces: Vec<String>,
+    /// How urgent it is now, 0 to 100. It changes every second and is drawn in place
+    /// (glow, warmth, weight), without moving anything.
+    pub heat: u8,
 }
 
-/// How an activity takes part in a shared scene. The hub chooses one per moment; a device
-/// draws each in its own way and may fall back to [`Role::Line`] for one it does not know.
+/// How much of the screen an activity holds now: its level, set by the hub's scheduler.
+/// Levels change only in clear steps, so a screen stays calm while urgency rises (see
+/// [`Item::heat`]). A device may fall back to [`Role::Small`] for a value it does not know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Role {
-    /// Its visual fills the scene's background and its words lead.
-    Stage = 0,
-    /// A few lines of its own, floating on the scene.
-    Block = 1,
-    /// One line, with a small mark of what it is.
-    Line = 2,
-    /// Just a mark and a word or number, beside other glances.
-    Glance = 3,
+    /// Leads: its visual is the scene's background and its pieces are the largest.
+    Lead = 0,
+    /// Large: several of its pieces, at a good size.
+    Large = 1,
+    /// Small: its one or two most important pieces.
+    Small = 2,
     /// Background, like music: a quiet line at the bottom.
     Ambient = 4,
 }
@@ -66,11 +72,10 @@ pub enum Role {
 impl Role {
     pub fn of(v: u8) -> Role {
         match v {
-            0 => Role::Stage,
-            1 => Role::Block,
-            3 => Role::Glance,
+            0 => Role::Lead,
+            1 => Role::Large,
             4 => Role::Ambient,
-            _ => Role::Line,
+            _ => Role::Small,
         }
     }
 }
@@ -149,6 +154,8 @@ impl Enc {
         self.str(&i.near);
         self.str(&i.note);
         self.str(&i.image);
+        self.strs(&i.pieces);
+        self.u8(i.heat);
     }
     fn bytes(&mut self, b: &[u8]) {
         self.u32(b.len() as u32);
@@ -208,6 +215,8 @@ impl Dec<'_> {
             near: self.str()?,
             note: self.str()?,
             image: self.str()?,
+            pieces: self.strs()?,
+            heat: self.u8()?,
         })
     }
     fn bytes(&mut self) -> io::Result<Vec<u8>> {
