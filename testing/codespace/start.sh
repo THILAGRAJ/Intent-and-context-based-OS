@@ -12,6 +12,8 @@ pkill -f fabric-demo-hub || true
 pkill -f fabric-device || true
 [ -f "$work/nginx.pid" ] && kill "$(cat "$work/nginx.pid")" 2>/dev/null || true
 rm -rf "$work" && mkdir -p "$work"
+# Build what is checked out now, so a pulled update is what runs.
+cargo build -q -p fabric-demo-hub -p fabric-secure -p fabric-device --manifest-path "$root/Cargo.toml"
 "$bin/fabric-keys" hub "$work/keys" >/dev/null
 FABRIC_KEYS=$work/keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=morning FABRIC_OFFLINE=1 \
     setsid "$bin/fabric-demo-hub" >"$work/hub.log" 2>&1 </dev/null &
