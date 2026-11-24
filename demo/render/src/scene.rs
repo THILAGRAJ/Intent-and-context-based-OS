@@ -140,17 +140,45 @@ fn glance(i: &Item, stage: &str) -> bool {
         && matches!(role(i, stage), Role::Small | Role::Large)
 }
 
-/// Split `r` along its longer side among `items`: each keeps room for its words, and
+/// About how tall the leader's words and pieces are at width `w`, so its place fits them
+/// with no empty middle. An estimate from the text's length; drawing fits it exactly.
+fn need(i: &Item, w: i32) -> i32 {
+    let tw = (w - 2 * SIDE).max(80);
+    // Rows a text takes at about `cw` pixels a character.
+    let rows = |t: &str, cw: i32| t.chars().count() as i32 * cw / tw + 1;
+    let mut h = 26 + 24;
+    h += match i.form.as_str() {
+        "product" => 170 + rows(&i.title, 22).min(2) * 48 + 34 + 2 * 22 + 30 + 56,
+        "trip" => 64 + 30 + 34 + i.lines.len() as i32 * 22 + 70,
+        "media" => 260 + 48 + 40 + 40,
+        _ => {
+            rows(&i.title, 22).min(3) * 48
+                + 10
+                + i.lines.iter().map(|l| rows(l, 13) * 34 + 3).sum::<i32>()
+                + 56
+                + if i.deadline_in.is_some() { 30 } else { 0 }
+        }
+    };
+    if !i.note.is_empty() {
+        h += 22;
+    }
+    h
+}
+
+/// Split `r` among `items`, side by side when `across`, else one above another: each keeps room for its words, and
 /// the rest goes in proportion to share, so a more important activity is larger.
-fn split(r: Rect, items: &[&Item]) -> Vec<(String, Rect)> {
-    let across = r.w >= r.h;
+fn split(r: Rect, items: &[&Item], across: bool) -> Vec<(String, Rect)> {
     let (mut at, len) = if across { (r.x, r.w) } else { (r.y, r.h) };
     let least = if across { ARM_MIN_W } else { ARM_MIN_H };
     let n = items.len() as i32;
     let spare = (len - least * n).max(0);
+    // The first, more important, weighs double: the second is clearly larger than the
+    // third, never the same size.
+    let weight = |k: usize, i: &Item| i.share.max(1) as i32 * if k == 0 { 2 } else { 1 };
     let total: i32 = items
         .iter()
-        .map(|i| i.share.max(1) as i32)
+        .enumerate()
+        .map(|(k, i)| weight(k, i))
         .sum::<i32>()
         .max(1);
     let end = at + len;
@@ -161,7 +189,7 @@ fn split(r: Rect, items: &[&Item]) -> Vec<(String, Rect)> {
         } else if spare == 0 {
             len / n
         } else {
-            least + spare * i.share.max(1) as i32 / total
+            least + spare * weight(k, i) / total
         };
         let p = if across {
             Rect {
@@ -246,7 +274,20 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
         let mut lead_h = if under.is_empty() {
             room.h
         } else {
-            ((room.h as f32 * part / fw) as i32).clamp(STAGE_MIN, room.h - ARM_MIN_H)
+            // Only the room its content needs, up to what its share allows: a leader never
+            // keeps empty space the others could use.
+            // It stays the largest: more than half the height over a single other, and
+            // over two sharing the width, enough to stay larger than either.
+            let by_share = (room.h as f32 * part / fw) as i32;
+            let least = if under.len() == 1 {
+                room.h / 2 + 1
+            } else {
+                room.h * 2 / 5
+            };
+            need(stage, lead_w)
+                .min(by_share)
+                .max(least)
+                .clamp(STAGE_MIN, room.h - ARM_MIN_H)
         };
         let mut under = under;
         if room.h - lead_h < ARM_MIN_H {
@@ -269,7 +310,7 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
                 w: w - lead_w,
                 h: lead_h,
             };
-            out.extend(split(side, &others[..beside_n]));
+            out.extend(split(side, &others[..beside_n], false));
         }
         if !under.is_empty() {
             let low = Rect {
@@ -278,7 +319,8 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
                 w,
                 h: room.h - lead_h,
             };
-            out.extend(split(low, &under));
+            // Under the leader they always sit side by side, never one under another.
+            out.extend(split(low, &under, true));
         }
     }
     for a in items
@@ -334,6 +376,18 @@ pub fn paint(
         };
         faint_route(ui, trip, r);
     }
+    // Each other activity lights its own part of the scene in its app's colour, its light
+    // flowing into its neighbours' with no edge, so different apps read as different
+    // places on one screen.
+    for (item, r) in placed {
+        if item.id == st || role(item, st) == Role::Ambient || r.w < 6 || r.h < 6 {
+            continue;
+        }
+        let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        let reach = r.w.max(r.h) as f32 * 0.75;
+        ui.glow(cx, cy, reach, item.light, 95);
+        ui.glow(cx, (r.y + 18) as f32, reach * 0.45, item.light, 60);
+    }
     for (item, r) in placed {
         if r.h < 6 || r.w < 6 {
             continue;
@@ -351,8 +405,8 @@ pub fn paint(
         // The leader is in focus; the others are drawn quieter, a smaller one more so.
         ui.focus = match level {
             Role::Lead => 255,
-            Role::Large => 200,
-            _ => 160,
+            Role::Large => 225,
+            _ => 205,
         };
         match level {
             Role::Lead => {
@@ -361,8 +415,7 @@ pub fn paint(
                 if explains(item, why) {
                     head = format!("{head} · {why}");
                 }
-                let head = ui.fit(Size::Small, &head, r.w - 2 * SIDE);
-                ui.text(Size::Small, SIDE, r.y + 6, &head, ink(item.light), 250);
+                app_line_text(ui, item, SIDE, r.y + 6, r.w - 2 * SIDE, &head);
                 let words = Rect {
                     y: r.y + 26,
                     h: r.h - 26,
@@ -372,7 +425,17 @@ pub fn paint(
             }
             _ if item.near == st && !st.is_empty() && r.w > 300 => near(ui, item, *r, &mut hits),
             Role::Ambient => ambient(ui, item, *r),
-            _ if glance(item, st) => glance_words(ui, item, *r, &mut hits),
+            _ if glance(item, st) => {
+                // A glance names its app too, with the app's mark.
+                let left = if r.x <= 0 { SIDE } else { INSIDE };
+                app_line(ui, item, r.x + left, r.y + 6, r.w - left - INSIDE);
+                let words = Rect {
+                    y: r.y + 24,
+                    h: r.h - 24,
+                    ..*r
+                };
+                glance_words(ui, item, words, &mut hits)
+            }
             level => block(ui, item, *r, level, &mut hits),
         }
         ui.cv.clip = None;
@@ -819,10 +882,11 @@ fn text_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
             break;
         }
     }
-    note(ui, i, x, y + 2, w, bottom);
-    let mut by = r.y + r.h - 12 - pill_h(ui);
+    y = note(ui, i, x, y + 2, w, bottom);
+    // Its clock and actions follow its words, leaving no empty middle.
+    let mut by =
+        (y + 12).min(r.y + r.h - 12 - pill_h(ui) - if i.deadline_in.is_some() { 30 } else { 0 });
     if i.deadline_in.is_some() {
-        by -= 30;
         deadline_bar(ui, i, x, by, w);
         by += 30;
     }
@@ -862,6 +926,59 @@ fn kicker(i: &Item) -> String {
     k
 }
 
+/// The one figure that says most about an activity, and the word that goes with it:
+/// the minutes left, how far a video has played, or a price.
+fn figure(i: &Item) -> Option<(String, String)> {
+    if let Some(left) = i.deadline_in {
+        return Some(if left >= 60 {
+            (left.div_ceil(60).to_string(), "min to go".into())
+        } else {
+            (left.to_string(), "s to go".into())
+        });
+    }
+    let first = i.lines.first()?;
+    if let Some((_, played)) = first.split_once(" · ")
+        && let Some((at, of)) = played.split_once(" of ")
+    {
+        return Some((at.to_string(), format!("of {of}")));
+    }
+    price(i).0.map(|p| (p, String::new()))
+}
+
+/// The app's mark: a small disc in its colour with its initial, so an app is known at a
+/// glance by colour and letter, not only by a word.
+fn app_mark(ui: &mut Ui, i: &Item, x: i32, cy: i32) -> i32 {
+    let name = if i.app.is_empty() { &i.form } else { &i.app };
+    let r = 8.0;
+    let (mx, my) = (x as f32 + r, cy as f32);
+    ui.glow(mx, my, r * 2.2, i.light, 110);
+    ui.arc(mx, my, r / 2.0, r, 0.0, TAU, i.light, 255);
+    let c = name
+        .chars()
+        .next()
+        .unwrap_or(' ')
+        .to_uppercase()
+        .to_string();
+    let cw = ui.width(Size::Small, &c);
+    let lh = ui.lh(Size::Small);
+    ui.text(Size::Small, mx as i32 - cw / 2, cy - lh / 2, &c, BASE, 255);
+    (r * 2.0) as i32 + 6
+}
+
+/// The app's mark and `text` beside it, in the app's colour.
+fn app_line_text(ui: &mut Ui, i: &Item, x: i32, y: i32, w: i32, text: &str) {
+    let cy = y + ui.lh(Size::Small) / 2;
+    let mw = app_mark(ui, i, x, cy);
+    let t = ui.fit(Size::Small, text, w - mw);
+    ui.text(Size::Small, x + mw, y, &t, ink(i.light), 250);
+}
+
+/// The app's mark and name, as a glance's first line.
+fn app_line(ui: &mut Ui, i: &Item, x: i32, y: i32, w: i32) {
+    let k = kicker(i);
+    app_line_text(ui, i, x, y, w, &k);
+}
+
 /// An activity's light made readable as words on the dark scene.
 fn ink(light: u32) -> u32 {
     crate::canvas::mix(light, FG, 70)
@@ -889,7 +1006,8 @@ fn time_line(ui: &mut Ui, i: &Item, x: i32, y: i32, w: i32) -> i32 {
 /// its time runs, and its actions as bold words; its picture glows beside it. A larger
 /// level says more.
 fn block(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
-    let large = level == Role::Large;
+    // A large place says more, whatever level the hub gave.
+    let large = level == Role::Large || r.w * r.h > 50_000;
     let all = pieces(i);
     let left = if r.x <= 0 { SIDE } else { INSIDE };
     let right = if r.x + r.w >= ui.w - 1 { SIDE } else { INSIDE };
@@ -908,7 +1026,8 @@ fn block(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
         piece_visual(ui, i, v, vr);
         y += vh + 8;
     } else if let Some(v) = visual_piece(i) {
-        let vs = (r.h - 8).clamp(40, if large { 110 } else { 84 }).min(w / 3);
+        // The picture grows with the place, up to two fifths of its width.
+        let vs = (r.h - 16).clamp(40, 220).min(w * 2 / 5);
         let vx = x + w - vs;
         let (cx, cy) = ((vx + vs / 2) as f32, (r.y + r.h / 2) as f32);
         // Its own light spills round the picture, as the runner's spotlight does, past
@@ -928,14 +1047,37 @@ fn block(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
     let bottom = r.y + r.h - 2;
     // Its app's name, and what it is doing when there is room for that too.
     let mut k = kicker(i);
-    if ui.width(Size::Small, &k) > w {
+    if ui.width(Size::Small, &k) > w - 22 {
         k = if i.app.is_empty() { &i.form } else { &i.app }.to_lowercase();
     }
-    let k = ui.fit(Size::Small, &k, w);
-    ui.text(Size::Small, x, y, &k, ink(i.light), 245);
-    y += ui.lh(Size::Small) + 2;
-    let size = if large { Size::Lead } else { Size::Body };
+    app_line_text(ui, i, x, y, w, &k);
+    y += ui.lh(Size::Small) + 4;
+    // Words grow with the place, so a larger place is filled, not left half empty.
+    let area = r.w * r.h;
+    let size = if area > 90_000 {
+        Size::Title
+    } else if large {
+        Size::Lead
+    } else {
+        Size::Body
+    };
     let strong = 225 + i.heat as u32 * 30 / 100;
+    // Its one telling figure, large and light, with a small word beside it: type of
+    // several sizes says at a glance what matters even in a small place.
+    if let Some((fig, unit)) = figure(i)
+        && r.h >= 140
+    {
+        let fsize = if area > 45_000 && w >= 150 {
+            Size::Huge
+        } else {
+            Size::Title
+        };
+        let fw = ui.text(fsize, x, y, &fig, FG, 250);
+        let uy = y + ui.lh(fsize) - ui.lh(Size::Small) - 8;
+        let u = ui.fit(Size::Small, &unit, (w - fw - 6).max(0));
+        ui.text(Size::Small, x + fw + 6, uy, &u, ink(i.light), 240);
+        y += ui.lh(fsize) - 4;
+    }
     // In a narrow place the title takes two lines rather than losing its words.
     let narrow = w < 170;
     let rows = if narrow {
@@ -977,10 +1119,21 @@ fn block(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
         let (price, facts) = price(i);
         let mut text: Vec<String> = price.into_iter().collect();
         text.extend(facts);
-        let keep = if large { 2 } else { 1 };
+        let keep = if area > 45_000 {
+            4
+        } else if large {
+            2
+        } else {
+            1
+        };
+        let fsize = if area > 90_000 {
+            Size::Body
+        } else {
+            Size::Small
+        };
         y = lines(
             ui,
-            Size::Small,
+            fsize,
             &text[..keep.min(text.len())],
             x,
             y,
@@ -1057,6 +1210,23 @@ fn glance_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
                 }
                 link(ui, i, a, x + w - aw, ly + 4, hits);
                 ly += ui.lh(Size::Body) + 6;
+            }
+            // Room left over shows where the car is on its way, live, so the place is
+            // filled with something worth seeing.
+            let left = r.y + r.h - ly - 12;
+            if left > 70 {
+                let m = Rect {
+                    x,
+                    y: ly + 8,
+                    w,
+                    h: left,
+                };
+                // The route alone, with no streets, so no edge shows.
+                let route = Item {
+                    image: String::new(),
+                    ..i.clone()
+                };
+                visual(ui, &route, m);
             }
             return;
         }

@@ -83,11 +83,11 @@ fn why(effect: Effect) -> &'static str {
     }
 }
 
-/// Whether an action's result can be taken back, and so offers Undo. Only an action that
-/// changes something can: spending, deleting, or what Fabric cannot tell. Reading or
-/// playing changes nothing, and a sent message or a share cannot be taken back.
+/// Whether an action's result can be taken back, and so offers Undo. Only spending and
+/// deleting can. Reading, playing or opening changes nothing; a sent message or a share
+/// cannot be taken back; and what Fabric cannot tell was asked about first.
 pub fn undoable(effect: Effect) -> bool {
-    matches!(effect, Effect::Money | Effect::Delete | Effect::Unknown)
+    matches!(effect, Effect::Money | Effect::Delete)
 }
 
 /// Handle `act:<task>:<action>` from the device `from`. Returns false if the input
