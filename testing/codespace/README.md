@@ -1,0 +1,29 @@
+# Try Fabric's phone in your browser (testing only)
+
+This lets you use Fabric's phone from a browser tab, with nothing installed on your computer. It runs on a free GitHub Codespace, a computer GitHub lends you in the cloud. It is only for testing and does not change Fabric.
+
+## Start it
+
+1. Open https://github.com/THILAGRAJ/Intent-and-context-based-OS and sign in.
+2. Click the green **Code** button, choose the **Codespaces** tab, then **Create codespace on master**.
+3. Wait. The first time takes about 10 minutes while the cloud computer sets itself up. Later starts take about a minute.
+4. When the terminal at the bottom says **Fabric is running**, a new browser tab opens with the phone. If it does not, click the **PORTS** tab at the bottom and click the small globe next to the port the message names.
+
+## Use it
+
+Your mouse is your finger: click to tap and drag to swipe. To ask Fabric something, click **Ask or say something**, type (for example "read my update") and press Enter.
+
+Fabric plays a recorded morning on the way to work: a ride, a reel with a shoe in it, a run club feed and a standup. Only these inputs are recorded. Fabric draws every screen live, so it rearranges itself as the morning goes on and as you tap.
+
+## Which phone you see
+
+- If the cloud computer can run Android's emulator, you get the real Fabric app on a pretend Android 11 phone (port 6080).
+- If it cannot (GitHub's cloud computers often lack the hardware support the emulator needs), you get Fabric's own phone screen in the tab (port 8080). It is drawn by the same Fabric code the app uses. Only Android's wrapper around it is missing.
+
+## Start the morning again
+
+Click in the terminal at the bottom, paste `testing/codespace/start.sh` and press Enter.
+
+## Stop it, and the free hours
+
+GitHub gives free accounts 120 core hours a month. This setup uses a 4-core machine, so that is about 30 hours of use. The Codespace stops by itself after 30 minutes without use. To stop it straight away, go to https://github.com/codespaces, click the **…** next to it and choose **Stop codespace**. Delete it there when you are done testing so it does not use your free storage.
