@@ -819,8 +819,8 @@ mod scene {
         );
         assert_eq!(
             small,
-            vec!["time", "title"],
-            "a small ride is its arrival time"
+            vec!["time", "title", "map"],
+            "a small ride is its arrival time and where the car is"
         );
         // No deadline, no time piece: nothing invents a clock.
         let mut post = task("feed", "social");
@@ -848,36 +848,92 @@ mod scene {
 
     #[test]
     fn the_screen_changes_in_clear_steps_and_the_person_wins_at_once() {
-        use crate::calm::{Calm, DWELL, Slot};
+        use crate::calm::{Calm, DWELL, GLIDE, Slot};
         let mut m = crate::moment::Moment {
             tasks: vec![task("a", ""), task("b", ""), task("c", "")],
             ..Default::default()
         };
         let slot = |id, role, share| Slot { id, role, share };
+        let shape = |v: &[Slot]| v.iter().map(|s| (s.id, s.role)).collect::<Vec<_>>();
         let first = vec![slot("a", Role::Lead, 60), slot("b", Role::Small, 40)];
         let swapped = vec![slot("b", Role::Lead, 60), slot("a", Role::Small, 40)];
         let mut calm = Calm::default();
         assert_eq!(calm.settle(first.clone(), &m, NOW), first);
-        // Shares creeping inside the same arrangement do not move anything.
+        // Sizes follow priority, a little each second, without anything changing place.
         let creep = vec![slot("a", Role::Lead, 58), slot("b", Role::Small, 42)];
-        assert_eq!(calm.settle(creep, &m, NOW + 1), first);
+        assert_eq!(calm.settle(creep.clone(), &m, NOW + 1), creep);
+        let jump = vec![slot("a", Role::Lead, 30), slot("b", Role::Small, 70)];
+        let glided = calm.settle(jump, &m, NOW + 2);
+        assert_eq!(glided[0].share, 58 - GLIDE);
+        assert_eq!(glided[1].share, 42 + GLIDE);
         // A new arrangement waits until it has held.
-        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 2), first);
-        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 2 + DWELL - 1), first);
-        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 2 + DWELL), swapped);
-        // Flipping back and forth never moves the screen.
+        assert_eq!(
+            shape(&calm.settle(swapped.clone(), &m, NOW + 3)),
+            shape(&first)
+        );
+        let wait = calm.settle(swapped.clone(), &m, NOW + 3 + DWELL - 1);
+        assert_eq!(shape(&wait), shape(&first));
+        assert_eq!(calm.settle(swapped.clone(), &m, NOW + 3 + DWELL), swapped);
+        // Flipping back and forth never changes the arrangement.
         for k in 0..20 {
             let want = if k % 2 == 0 {
                 first.clone()
             } else {
                 swapped.clone()
             };
-            assert_eq!(calm.settle(want, &m, NOW + 100 + k), swapped);
+            assert_eq!(
+                shape(&calm.settle(want, &m, NOW + 100 + k)),
+                shape(&swapped)
+            );
         }
         // The person touching something changes it at once.
         m.last_activity = Some(NOW + 200);
         let touched = vec![slot("c", Role::Lead, 70), slot("b", Role::Small, 30)];
         assert_eq!(calm.settle(touched.clone(), &m, NOW + 200), touched);
+    }
+
+    #[test]
+    fn activities_keep_their_places_and_only_the_change_moves() {
+        use crate::calm::{Calm, Slot};
+        let mut m = crate::moment::Moment {
+            tasks: ["a", "b", "c", "d", "e"].map(|id| task(id, "")).to_vec(),
+            ..Default::default()
+        };
+        let s = |id| Slot {
+            id,
+            role: Role::Small,
+            share: 20,
+        };
+        let lead = |id| Slot {
+            id,
+            role: Role::Lead,
+            share: 40,
+        };
+        let ids = |v: Vec<Slot>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let mut calm = Calm::default();
+        let mut at = |want: Vec<Slot>, t: u64, calm: &mut Calm| {
+            m.last_activity = Some(t); // each step at once, as after a touch
+            ids(calm.settle(want, &m, t))
+        };
+        assert_eq!(
+            at(vec![lead("a"), s("b"), s("c"), s("d")], NOW, &mut calm),
+            ["a", "b", "c", "d"]
+        );
+        // A rank change among the others moves nobody.
+        assert_eq!(
+            at(vec![lead("a"), s("d"), s("c"), s("b")], NOW + 1, &mut calm),
+            ["a", "b", "c", "d"]
+        );
+        // A newcomer takes the place of the one it replaces.
+        assert_eq!(
+            at(vec![lead("a"), s("b"), s("e"), s("d")], NOW + 2, &mut calm),
+            ["a", "b", "e", "d"]
+        );
+        // A new leader and the old one swap places; the rest hold still.
+        assert_eq!(
+            at(vec![lead("d"), s("a"), s("b"), s("e")], NOW + 3, &mut calm),
+            ["d", "b", "e", "a"]
+        );
     }
 
     #[test]

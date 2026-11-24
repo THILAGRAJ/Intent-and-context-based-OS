@@ -90,13 +90,13 @@ fn usual(t: &Task) -> Vec<&'static str> {
 }
 
 /// How many pieces a level keeps.
-fn room(role: Role, near: bool) -> usize {
+fn room(role: Role) -> usize {
     match role {
         Role::Lead => usize::MAX,
         Role::Large => 5,
-        // Beside the leader, a featured thing keeps its picture, name and action.
-        Role::Small if near => 3,
-        Role::Small => 2,
+        // A small activity keeps its three most telling pieces: beside the leader, a
+        // featured thing's picture, name and action.
+        Role::Small => 3,
         Role::Ambient => 2,
     }
 }
@@ -124,9 +124,7 @@ pub fn pieces(t: &Task, part: &Part, now: u64) -> Vec<&'static str> {
         .is_some_and(|p| matches!(*p, "picture" | "video" | "map" | "faces"));
     // Whatever else gives way, an answer the person owes keeps its buttons.
     let owes = t.id == crate::actions::CONFIRM || t.done_at.is_some();
-    out.truncate(
-        room(part.role, part.near.is_some()) + usize::from(pictured && part.role == Role::Small),
-    );
+    out.truncate(room(part.role) + usize::from(pictured && part.role == Role::Small));
     if owes && !t.actions.is_empty() && !out.contains(&"actions") {
         out.push("actions");
     }
