@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fabric device simulator</title>
-<style>html,body{margin:0;height:100%;background:#000;display:grid;place-items:center}canvas{max-width:100vw;max-height:100vh}</style>
+<style>html,body{margin:0;height:100%;background:#000;display:grid;place-items:center}canvas{max-width:100vw;max-height:100vh;outline:none}#n{position:fixed;left:0;right:0;bottom:8px;text-align:center;font:14px sans-serif;color:#ffb84d}</style>
 </head>
 <body>
 <canvas id="s" width="1" height="1" tabindex="0"></canvas>
+<div id="n"></div>
 <script>
 // Glue only: shows the frames the Rust device drew, and forwards touches and keys to it.
 const c = document.getElementById("s"), g = c.getContext("2d");
@@ -24,16 +25,23 @@ async function frames() {
     } catch (e) { await new Promise(ok => setTimeout(ok, 1000)); }
   }
 }
+// A tap or key the device did not take is said on screen, never lost silently.
+function send(url) {
+  fetch(url, { method: "POST" }).then(r => {
+    note.textContent = r.ok ? "" : `Your tap was refused (${r.status}). Restart with testing/codespace/start.sh.`;
+  }, () => { note.textContent = "Your tap did not reach the phone. Is it still running?"; });
+}
+const note = document.getElementById("n");
 c.addEventListener("pointerdown", e => {
   const b = c.getBoundingClientRect();
   const x = Math.round((e.clientX - b.left) * c.width / b.width), y = Math.round((e.clientY - b.top) * c.height / b.height);
-  fetch(`/touch?x=${x}&y=${y}`, { method: "POST" });
+  send(`/touch?x=${x}&y=${y}`);
   c.focus();
 });
 c.addEventListener("keydown", e => {
   if (e.key.length === 1 || e.key === "Enter" || e.key === "Backspace") {
     e.preventDefault();
-    fetch("/key?k=" + encodeURIComponent(e.key), { method: "POST" });
+    send("/key?k=" + encodeURIComponent(e.key));
   }
 });
 frames();
