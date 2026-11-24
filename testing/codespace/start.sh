@@ -6,7 +6,9 @@
 set -eu
 [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm
 root=$(cd "$(dirname "$0")/../.." && pwd)
-bin=$root/target/debug
+# The fast (release) build: a slow debug build would make the phone drop its light and
+# depth to keep up, which is not what Fabric looks like.
+bin=$root/target/release
 work=$root/target/codespace
 # Always try the newest Fabric: fetch the latest code, then restart this script from the
 # fetched copy (sh reads a script as it runs, so it must not carry on with a changed file).
@@ -14,7 +16,7 @@ if [ -z "${FABRIC_UPDATED:-}" ]; then
     git -C "$root" pull -q --ff-only || echo "Could not update Fabric; using the copy already here."
     FABRIC_UPDATED=1 exec "$0" "$@"
 fi
-cargo build -q -p fabric-demo-hub -p fabric-secure -p fabric-device --manifest-path "$root/Cargo.toml"
+cargo build -q --release -p fabric-demo-hub -p fabric-secure -p fabric-device --manifest-path "$root/Cargo.toml"
 pkill -x fabric-demo-hub || true
 pkill -x fabric-device || true
 [ -f "$work/nginx.pid" ] && kill "$(cat "$work/nginx.pid")" 2>/dev/null || true

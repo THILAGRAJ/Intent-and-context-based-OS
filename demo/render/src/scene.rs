@@ -489,7 +489,9 @@ pub fn paint(
         ui.cv.mask = (level != Role::Lead).then(|| mask.clone());
         ui.edge = (level != Role::Lead && level != Role::Ambient).then(|| piece.clone());
         hits.insert(0, touch(item, r));
-        ui.focus = 200 + (55.0 * front) as u32;
+        // Depth: the further back, the dimmer its words, and the furthest are a little
+        // out of focus too, as a camera focused on the front sees them.
+        ui.focus = 160 + (95.0 * front) as u32;
         let soft = depth_blur(front, k);
         if ui.effects && soft > 0 && level != Role::Ambient {
             // Behind the front: its pictures and decoration go softly out of focus, then
@@ -502,6 +504,14 @@ pub fn paint(
             ui.layer = Layer::Words;
         }
         draw_item(ui, item, r, level, why, &mut hits);
+        let far = words_blur(front, k);
+        if ui.effects
+            && far > 0
+            && level != Role::Ambient
+            && let Some(m) = ui.cv.mask.take()
+        {
+            ui.cv.blur_mask(&m, far);
+        }
         ui.layer = Layer::All;
         ui.cv.mask = None;
         ui.edge = None;
@@ -519,9 +529,9 @@ pub fn paint(
     hits
 }
 
-/// The scene's ground: every piece washed in its own app's colour, the one in focus
-/// most, the colours melting into each other where pieces meet, so each activity's
-/// shape is seen without any line drawn round it.
+/// The scene's ground: the room's dark, each piece but the leader's faintly warmed by
+/// its own app's colour, the colours melting into each other where pieces meet, so each
+/// activity's place is felt without any line drawn round it.
 fn tint(ui: &mut Ui, placed: &[(&Item, Shape)], st: &str) {
     let (w, h) = (ui.w.max(1), ui.h.max(1));
     let mut t = crate::canvas::Canvas::new(w, h);
@@ -530,7 +540,13 @@ fn tint(ui: &mut Ui, placed: &[(&Item, Shape)], st: &str) {
         if role(item, st) == Role::Ambient {
             continue;
         }
-        let strength = if item.id == st { 70 } else { 52 };
+        // The leader's own scene lights its part (see `backdrop`); the others' places are
+        // only faintly warmed by their app's colour, so the screen reads as one lit room
+        // with each activity's light in it, as in the sample designs, not as patches.
+        if item.id == st {
+            continue;
+        }
+        let strength = 26;
         let c = crate::canvas::mix(BASE, item.light, strength);
         for (k, (a, b)) in p.rows.iter().enumerate() {
             let y = p.y + k as i32;
@@ -641,6 +657,15 @@ fn draw_item(ui: &mut Ui, item: &Item, r: Rect, level: Role, why: &str, hits: &m
 
 /// The blur, in device pixels at scale `k`, for a layer that far forward: none for the
 /// front layer, a soft out-of-focus for the smallest, never so much that words are lost.
+/// How out of focus the words of an activity this far back are: none for the front
+/// ones, a touch for the furthest, never so much they cannot be read.
+pub fn words_blur(front: f32, k: i32) -> i32 {
+    if front >= 0.3 {
+        return 0;
+    }
+    (k as f32 * 0.8).round().max(1.0) as i32
+}
+
 pub fn depth_blur(front: f32, k: i32) -> i32 {
     if front >= 0.9 {
         return 0;
