@@ -239,7 +239,8 @@ fn undo(m: &mut Moment, task: &str, now: u64) -> bool {
     true
 }
 
-/// Time passing: an unanswered question goes away; undo stops being offered.
+/// Time passing: an unanswered question goes away; undo stops being offered; what ran
+/// out of time leaves.
 pub fn expire(m: &mut Moment, now: u64) {
     if m.pending.as_ref().is_some_and(|p| now > p.until) {
         m.pending = None;
@@ -253,7 +254,11 @@ pub fn expire(m: &mut Moment, now: u64) {
             t.actions.retain(|a| *a != UNDO);
         }
     }
-    // Once it can no longer be undone, a finished activity is gone for good.
-    m.tasks
-        .retain(|t| !t.done_at.is_some_and(|d| now > d + UNDO_SECS));
+    // Once it can no longer be undone, a finished activity is gone for good. One whose
+    // deadline passed unanswered is gone too: its chance is over, and offering it (a Buy
+    // after ordering closed) would mislead.
+    m.tasks.retain(|t| {
+        !t.done_at.is_some_and(|d| now > d + UNDO_SECS)
+            && (t.done_at.is_some() || t.now_level || !t.deadline.is_some_and(|d| now >= d))
+    });
 }

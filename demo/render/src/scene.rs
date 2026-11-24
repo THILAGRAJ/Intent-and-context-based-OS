@@ -40,7 +40,7 @@ const AMBIENT_H: i32 = 26;
 /// The least height the leader keeps.
 const STAGE_MIN: i32 = 240;
 /// The least room an activity beside or under the leader needs to say anything.
-const ARM_MIN_W: i32 = 110;
+const ARM_MIN_W: i32 = 140;
 const ARM_MIN_H: i32 = 88;
 
 /// Where an activity sits, in logical pixels.
@@ -140,23 +140,28 @@ fn glance(i: &Item, stage: &str) -> bool {
         && matches!(role(i, stage), Role::Small | Role::Large)
 }
 
-/// Split `r` along its longer side among `items`, each taking room in proportion to its
-/// share, so a more important activity is larger.
+/// Split `r` along its longer side among `items`: each keeps room for its words, and
+/// the rest goes in proportion to share, so a more important activity is larger.
 fn split(r: Rect, items: &[&Item]) -> Vec<(String, Rect)> {
+    let across = r.w >= r.h;
+    let (mut at, len) = if across { (r.x, r.w) } else { (r.y, r.h) };
+    let least = if across { ARM_MIN_W } else { ARM_MIN_H };
+    let n = items.len() as i32;
+    let spare = (len - least * n).max(0);
     let total: i32 = items
         .iter()
         .map(|i| i.share.max(1) as i32)
         .sum::<i32>()
         .max(1);
-    let across = r.w >= r.h;
-    let (mut at, len) = if across { (r.x, r.w) } else { (r.y, r.h) };
     let end = at + len;
     let mut out = vec![];
     for (k, i) in items.iter().enumerate() {
         let size = if k + 1 == items.len() {
             end - at
+        } else if spare == 0 {
+            len / n
         } else {
-            len * i.share.max(1) as i32 / total
+            least + spare * i.share.max(1) as i32 / total
         };
         let p = if across {
             Rect {
@@ -200,8 +205,9 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
         .copied()
         .filter(|i| i.id != st && level(i) != Role::Ambient)
         .collect();
-    // What the leader is about comes first, then the hub's order.
-    others.sort_by_key(|i| i.near != st);
+    // What the leader is about comes first, then a question waiting for an answer, then
+    // the hub's order.
+    others.sort_by_key(|i| (i.near != st, i.form != "confirm"));
     let bottom = h - BOTTOM;
     let room = Rect {
         x: 0,
@@ -221,23 +227,22 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
         let part = (stage.share.max(1) as f32 / total as f32).clamp(0.5, 0.82);
         let wants_width = matches!(stage.form.as_str(), "product" | "media" | "trip");
         // Beside the leader: what it is about and what runs on a clock, never all of them.
-        let beside_n = if wants_width && others.len() <= 2 {
-            0
-        } else {
-            let n = others
-                .iter()
-                .filter(|i| i.near == st || i.deadline_in.is_some())
-                .count()
-                .clamp(1, 2);
-            n.min(others.len() - 1)
-        };
+        // Beside the leader: one activity, what it is about or else the first, and only
+        // when it leaves others to sit under it, so the side never becomes a column.
+        let beside_n = usize::from(!(wants_width && others.len() <= 2) && others.len() > 1);
         let fw = if beside_n == 0 {
             1.0
         } else {
-            (part.sqrt() * 1.05).clamp(0.58, 0.72)
+            part.sqrt().clamp(0.55, 0.62)
         };
         let lead_w = ((w as f32 * fw) as i32).min(w - if beside_n > 0 { ARM_MIN_W } else { 0 });
-        let under: Vec<&Item> = others[beside_n..].iter().copied().take(3).collect();
+        // Under it, side by side, only as many as keep their words whole.
+        let fit = (w / ARM_MIN_W).clamp(1, 3) as usize;
+        let under: Vec<&Item> = others[beside_n..]
+            .iter()
+            .copied()
+            .take(fit.min(2))
+            .collect();
         let mut lead_h = if under.is_empty() {
             room.h
         } else {
@@ -518,7 +523,7 @@ fn backdrop(ui: &mut Ui, st: &Item, r: Rect, full: i32) {
 fn streets(ui: &mut Ui, i: &Item, x0: f32, y0: f32, w: f32, h: f32, a: u32) {
     let mut s = Seed::new(&i.id);
     let street = |ui: &mut Ui, s: &mut Seed, across: bool, at: f32| {
-        let (tilt, bend, phase) = ((s.next() - 0.5) * 0.25, (s.next() - 0.5) * 0.12, s.next());
+        let (tilt, bend, phase) = ((s.next() - 0.5) * 0.6, (s.next() - 0.5) * 0.3, s.next());
         let thick = 1.0 + s.next() * 4.0;
         let pts: Vec<(f32, f32)> = (0..=12)
             .map(|k| {
@@ -533,12 +538,14 @@ fn streets(ui: &mut Ui, i: &Item, x0: f32, y0: f32, w: f32, h: f32, a: u32) {
             .collect();
         ui.curve(&pts, thick, FG, a);
     };
-    for k in 0..9 {
-        let at = (k as f32 + s.next()) / 9.0;
+    // One family of streets flowing across the scene, and two long roads cutting
+    // diagonally through it: never a lattice.
+    for k in 0..7 {
+        let at = (k as f32 + s.next()) / 7.0;
         street(ui, &mut s, true, at);
     }
-    for k in 0..6 {
-        let at = (k as f32 + s.next()) / 6.0;
+    for k in 0..2 {
+        let at = 0.2 + 0.5 * k as f32 + s.next() * 0.2;
         street(ui, &mut s, false, at);
     }
 }
@@ -748,11 +755,17 @@ fn product_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     let w = r.w - 2 * SIDE;
     let (price, facts) = price(i);
     let mut y = r.y + r.h / 2 - 10;
-    let title = ui.wrap(Size::Title, &i.title, w);
+    // The name whole on one line, a size smaller if it must be, never broken mid-name.
+    let size = if ui.width(Size::Title, &i.title) <= w || ui.width(Size::Lead, &i.title) > w {
+        Size::Title
+    } else {
+        Size::Lead
+    };
+    let title = ui.wrap(size, &i.title, w);
     let rows = title.len().min(2);
     for (n, l) in title.iter().take(2).enumerate() {
-        let tw = ui.text(Size::Title, x, y, l, FG, 255);
-        y += ui.lh(Size::Title);
+        let tw = ui.text(size, x, y, l, FG, 255);
+        y += ui.lh(size);
         // The price follows the name, on its line when there is room, else under it.
         if n + 1 == rows
             && let Some(p) = &price
@@ -913,7 +926,11 @@ fn block(ui: &mut Ui, i: &Item, r: Rect, level: Role, hits: &mut Vec<Hit>) {
         w -= vs + 14;
     }
     let bottom = r.y + r.h - 2;
-    let k = kicker(i);
+    // Its app's name, and what it is doing when there is room for that too.
+    let mut k = kicker(i);
+    if ui.width(Size::Small, &k) > w {
+        k = if i.app.is_empty() { &i.form } else { &i.app }.to_lowercase();
+    }
     let k = ui.fit(Size::Small, &k, w);
     ui.text(Size::Small, x, y, &k, ink(i.light), 245);
     y += ui.lh(Size::Small) + 2;
@@ -1024,11 +1041,13 @@ fn glance_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
             big_time(ui, secs, tx, y, Size::Huge);
             let mut ly = y + hh;
             let first = i.lines.first().cloned().unwrap_or_default();
+            // Each line whole, wrapped rather than cut.
             for t in [i.title.clone(), first] {
-                let t = ui.fit(Size::Small, &t, w);
-                let tw = ui.width(Size::Small, &t);
-                ui.text(Size::Small, x + w - tw, ly, &t, DIM, 235);
-                ly += sl;
+                for part in ui.wrap(Size::Small, &t, w).into_iter().take(2) {
+                    let tw = ui.width(Size::Small, &part);
+                    ui.text(Size::Small, x + w - tw, ly, &part, DIM, 235);
+                    ly += sl;
+                }
             }
             // Its actions stay in reach, one under another at the right.
             for a in &i.actions {
@@ -1095,9 +1114,12 @@ fn glance_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
             None => i.title.clone(),
         }
     };
-    let t = ui.fit(Size::Small, &title, tw);
-    ui.text(Size::Small, tx, y, &t, FG, 240);
-    let mut ly = y + ui.lh(Size::Small) + 2;
+    let mut ly = y;
+    for part in ui.wrap(Size::Small, &title, tw).into_iter().take(2) {
+        ui.text(Size::Small, tx, ly, &part, FG, 240);
+        ly += ui.lh(Size::Small);
+    }
+    ly += 2;
     if let Some(a) = i.actions.first() {
         link(ui, i, a, tx, ly, hits);
         ly += ui.lh(Size::Body) + 2;

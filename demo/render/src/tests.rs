@@ -276,7 +276,7 @@ fn the_leader_leads_and_the_others_take_what_it_leaves() {
     assert_eq!(placed[0].0, "shoe", "the leader comes first");
     let area = |id: &str| r(id).w * r(id).h;
     for id in ["ride", "reel", "arun"] {
-        assert!(area("shoe") > 2 * area(id), "{id}");
+        assert!(area("shoe") > area(id), "{id}");
     }
     assert!(r("music").y > 680 && r("music").h < 40);
     for (i, a) in &placed {
@@ -318,6 +318,14 @@ fn activities_never_stack_in_a_column() {
         }
         let column = o.iter().all(|r| r.x == o[0].x && r.w == o[0].w);
         assert!(!column, "a column for {} with {o:?}", s.leader.form);
+        // Nor a thin sidebar: every activity keeps room for its words.
+        for r in &o {
+            assert!(r.w >= 140, "too narrow for {}: {r:?}", s.leader.form);
+        }
+        // Nothing stacks beside the leader.
+        let lead = scene::layout(s, 360, 760)[0].1;
+        let beside = o.iter().filter(|r| r.x >= lead.x + lead.w).count();
+        assert!(beside <= 1, "a stack beside the leader: {o:?}");
     }
 }
 
@@ -437,7 +445,7 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
         .find(|(id, _)| id == "confirm")
         .expect("shown")
         .1;
-    assert!(r.w >= 110 && r.h >= 70, "room for its words: {r:?}");
+    assert!(r.w >= 140 && r.h >= 70, "room for its words: {r:?}");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
     for a in ["act:confirm:Confirm", "act:confirm:Cancel"] {

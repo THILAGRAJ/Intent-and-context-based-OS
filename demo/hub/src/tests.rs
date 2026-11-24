@@ -376,6 +376,16 @@ mod actions {
     }
 
     #[test]
+    fn a_chance_that_ran_out_is_no_longer_offered() {
+        let (_c, mut m) = (catalog(), opening("morning", NOW));
+        let due = task(&m, "shoe").unwrap().deadline.unwrap();
+        expire(&mut m, due - 1);
+        assert!(task(&m, "shoe").is_some());
+        expire(&mut m, due);
+        assert!(task(&m, "shoe").is_none(), "no Buy after ordering closed");
+    }
+
+    #[test]
     fn actions_without_effect_run_at_once_and_offer_no_undo() {
         // Playing or reading changes nothing, so there is nothing to undo.
         let (c, mut m) = (catalog(), opening("cab-ride", NOW));
