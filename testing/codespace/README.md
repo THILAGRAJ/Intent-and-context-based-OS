@@ -20,6 +20,10 @@ Fabric plays a recorded morning on the way to work: a ride, a reel with a shoe i
 - If the cloud computer can run Android's emulator, you get the real Fabric app on a pretend Android 11 phone (port 6080).
 - If it cannot (GitHub's cloud computers often lack the hardware support the emulator needs), you get Fabric's own phone screen in the tab (port 8080). It is drawn by the same Fabric code the app uses. Only Android's wrapper around it is missing.
 
+## Keep it private
+
+Leave ports 6080 and 8080 set to **Private** in the PORTS tab (the default). Never make them Public: anyone with the link could then use your test phone.
+
 ## Start the morning again
 
 Click in the terminal at the bottom, paste `testing/codespace/start.sh` and press Enter.
