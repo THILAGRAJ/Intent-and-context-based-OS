@@ -270,6 +270,18 @@ pub(super) fn plan(i: &Item, w: i32, h: i32) -> Plan {
 /// The height `i`'s essentials alone need (its app, what it is, its answers) at the
 /// smallest scale in a `w`-wide place: less than this and it cannot be shown.
 pub(super) fn least(i: &Item, w: i32) -> i32 {
+    // An activity with a picture of its own shows it, if only small, when there is room:
+    // it is what makes it recognisable at a glance.
+    let picture = if visual_piece(i).is_some() {
+        PIC_MIN + 8
+    } else {
+        0
+    };
+    least_words(i, w) + picture
+}
+
+/// The same without its picture: the least it can be shown at all.
+pub(super) fn least_words(i: &Item, w: i32) -> i32 {
     let tw = (w - 2 * SIDE).max(80);
     let s = &SCALES[SCALES.len() - 1];
     // The place's own margins: what `plan` and the drawing keep clear above and below.
@@ -348,13 +360,13 @@ pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut 
                 ui.text(Size::Small, lx + nw + 6, uy, unit, ink(i.light), 240);
             }
             Part::Title(rows, s) => rows_in(ui, rows, *s, x, y, FG, strong),
-            Part::Note(rows) => rows_in(ui, rows, Size::Small, x, y, NOTE, 245),
+            Part::Note(rows) => rows_in(ui, rows, Size::Small, x, y, NOTE, 200),
             Part::Time => {
                 let tw = w.min(220);
                 let lx = ui.line_x(x, y, tw, 14, EDGE_PAD);
                 time_line(ui, i, lx, y + 2, tw);
             }
-            Part::Facts(rows, s) => rows_in(ui, rows, *s, x, y, DIM, 240),
+            Part::Facts(rows, s) => rows_in(ui, rows, *s, x, y, DIM, 195),
             Part::Voice => {
                 let lx = ui.line_x(x, y, w.min(90), 14, EDGE_PAD);
                 waves(ui, i, lx, y + 2, w.min(90), 14)
