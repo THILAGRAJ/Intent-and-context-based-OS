@@ -407,3 +407,46 @@ fn activities_never_line_up_as_a_list() {
         "something sits off the left edge: {places:?}"
     );
 }
+
+#[test]
+fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
+    // Places are kept, not ranked, so a confirmation can arrive last, in the narrowest
+    // corner of a full phone. It must still show what it asks and both answers.
+    let mut s = shaped();
+    s.rest.push(Item {
+        id: "confirm".into(),
+        title: "Order Feather Run 3?".into(),
+        form: "confirm".into(),
+        lines: vec!["₹8,999 · UPI".into()],
+        actions: vec!["Confirm".into(), "Cancel".into()],
+        pieces: vec!["title".into(), "facts".into(), "actions".into()],
+        share: 12,
+        role: Role::Large as u8,
+        depth: 4,
+        ..Item::default()
+    });
+    let places = scene::layout(&s, 360, 760);
+    let r = places
+        .iter()
+        .find(|(id, _)| id == "confirm")
+        .expect("shown")
+        .1;
+    assert!(r.w >= 150 && r.h >= 70, "room for its words: {r:?}");
+    let mut cv = Canvas::new(360, 760);
+    let hits = draw(&mut cv, "phone", &s, "");
+    for a in ["act:confirm:Confirm", "act:confirm:Cancel"] {
+        let h = hits
+            .iter()
+            .find(|h| h.input == a)
+            .unwrap_or_else(|| panic!("{a} in {r:?}"));
+        assert!(
+            r.x <= h.x && h.x + h.w <= r.x + r.w + 10,
+            "{a} inside its place"
+        );
+    }
+    let lit = (r.y..r.y + r.h)
+        .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
+        .filter(|&(x, y)| cv.get(x, y) > 0xb0b0b0)
+        .count();
+    assert!(lit > 150, "its title and facts are drawn");
+}
