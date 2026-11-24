@@ -185,6 +185,10 @@ fn shaped() -> Screen {
     s.leader.form = "product".into();
     s.rest[0].form = "trip".into();
     s.rest[0].actions = vec!["Share trip".into(), "Call".into()];
+    // The pieces the hub gives a ride: its route among them.
+    s.rest[0].pieces = ["time", "title", "map", "facts", "actions"]
+        .map(String::from)
+        .to_vec();
     s.rest[1].form = "media".into();
     s.leader.share = 34;
     s.rest[0].share = 24;
@@ -326,6 +330,30 @@ fn activities_never_stack_in_a_column() {
         let lead = scene::layout(s, 360, 760)[0].1;
         let beside = o.iter().filter(|r| r.x >= lead.x + lead.w).count();
         assert!(beside <= 1, "a stack beside the leader: {o:?}");
+    }
+}
+
+#[test]
+fn every_activity_fills_its_place_with_whole_words() {
+    // The same rules fit every activity in every place: nothing cut mid-word, and no
+    // place left mostly empty.
+    let mut s = shaped();
+    s.rest.retain(|i| i.id != "music");
+    for i in &mut s.rest {
+        i.pieces = vec!["title".into(), "facts".into(), "actions".into()];
+        i.lines = vec![
+            "Neha ran 10K in 48 min".into(),
+            "Arjun shared a route".into(),
+        ];
+    }
+    for (w, h) in [(360, 760), (390, 780), (600, 960)] {
+        for (id, r) in scene::layout(&s, w, h).iter().skip(1) {
+            let i = s.rest.iter().find(|i| &i.id == id).unwrap();
+            let inner = r.w - 32;
+            assert!(scene::fit_whole(i, inner, r.h - 4), "{id} cut in {r:?}");
+            let f = scene::fit_filled(i, inner, r.h - 4);
+            assert!(f >= 0.5, "{id} only {f} filled in {r:?}");
+        }
     }
 }
 
