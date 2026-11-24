@@ -97,7 +97,11 @@ impl<'a> Ui<'a> {
         }
         let s = self.s as f32;
         let a = self.op(a);
+        // Light is never clipped: it spills softly past an activity's place, so no place
+        // ever shows an edge.
+        let clip = self.cv.clip.take();
         self.cv.glow(x * s, y * s, r * s, c, a);
+        self.cv.clip = clip;
     }
 
     #[allow(clippy::too_many_arguments)]

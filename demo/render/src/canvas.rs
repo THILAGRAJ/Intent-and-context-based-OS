@@ -200,26 +200,32 @@ impl Canvas {
 
     /// Box blur, run three times for a near-Gaussian look. Cost does not grow with radius.
     pub fn blur(&mut self, radius: i32) {
-        if radius <= 0 {
+        self.blur_rect(0, 0, self.w, self.h, radius);
+    }
+
+    /// The same blur kept inside one rectangle: what is outside it is untouched, and the
+    /// rectangle's own edge pixels stand in for what lies beyond it.
+    pub fn blur_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if radius <= 0 || x1 - x0 < 2 || y1 - y0 < 2 {
             return;
         }
+        let area = (x0, y0, x1 - x0, y1 - y0);
         for _ in 0..3 {
-            self.blur_pass(radius, true);
-            self.blur_pass(radius, false);
+            self.blur_pass(area, radius, true);
+            self.blur_pass(area, radius, false);
         }
     }
 
-    fn blur_pass(&mut self, r: i32, horizontal: bool) {
-        let (outer, inner) = if horizontal {
-            (self.h, self.w)
-        } else {
-            (self.w, self.h)
-        };
+    fn blur_pass(&mut self, (x, y, w, h): (i32, i32, i32, i32), r: i32, horizontal: bool) {
+        let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+        let stride = self.w;
         let at = |o: i32, i: i32| {
             if horizontal {
-                (o * self.w + i) as usize
+                ((y + o) * stride + x + i) as usize
             } else {
-                (i * self.w + o) as usize
+                ((y + i) * stride + x + o) as usize
             }
         };
         let mut line = vec![(0u32, 0u32, 0u32); inner as usize];

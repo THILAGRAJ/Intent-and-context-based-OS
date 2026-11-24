@@ -492,3 +492,40 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
         .count();
     assert!(lit > 150, "its title and facts are drawn");
 }
+
+#[test]
+fn the_front_layer_is_sharp_and_the_ones_behind_soften_gently() {
+    for k in [1, 2, 3] {
+        assert_eq!(scene::depth_blur(1.0, k), 0, "the biggest is in focus");
+        assert_eq!(scene::depth_blur(0.92, k), 0, "a near-equal one too");
+        let mut last = 0;
+        for f in [0.8, 0.5, 0.2, 0.0] {
+            let b = scene::depth_blur(f, k);
+            assert!(b >= last, "smaller sits further back");
+            assert!(b <= 2 * k, "never so soft that words are lost");
+            last = b;
+        }
+        assert!(last > 0, "the smallest is softened");
+    }
+}
+
+#[test]
+fn a_layer_softens_only_inside_its_own_place() {
+    let mut cv = Canvas::new(40, 40);
+    for (n, p) in cv.px.iter_mut().enumerate() {
+        *p = if (n / 40 + n % 40) % 2 == 0 {
+            0xffffff
+        } else {
+            0
+        };
+    }
+    let before = cv.clone();
+    cv.blur_rect(10, 10, 20, 20, 2);
+    for y in 0..40 {
+        for x in 0..40 {
+            let inside = (10..30).contains(&x) && (10..30).contains(&y);
+            let same = cv.get(x, y) == before.get(x, y);
+            assert_eq!(same, !inside, "({x},{y})");
+        }
+    }
+}

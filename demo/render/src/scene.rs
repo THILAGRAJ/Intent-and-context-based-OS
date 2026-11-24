@@ -407,7 +407,27 @@ pub fn paint(
         ui.glow(cx, cy, reach, item.light, 95);
         ui.glow(cx, (r.y + 18) as f32, reach * 0.45, item.light, 60);
     }
-    for (item, r) in placed {
+    // Depth: the biggest activity is in front, sharp and bright; the others sit behind it,
+    // softer and quieter the smaller they are. Depth follows size, so when places glide
+    // the focus glides with them. Back layers are drawn first, the front one last.
+    let mut order: Vec<(&Item, Rect, f32)> = placed
+        .iter()
+        // An activity waiting on your answer is never pushed back, however small.
+        .map(|(i, r)| {
+            (
+                *i,
+                *r,
+                if i.form == "confirm" {
+                    1.0
+                } else {
+                    front(placed, *r)
+                },
+            )
+        })
+        .collect();
+    order.sort_by(|a, b| a.2.total_cmp(&b.2));
+    for (item, r, front) in order {
+        let (item, r) = (item, &r);
         if r.h < 6 || r.w < 6 {
             continue;
         }
@@ -421,12 +441,7 @@ pub fn paint(
         let k = ui.s;
         ui.cv.clip = Some((r.x * k, r.y * k, r.w * k, r.h * k));
         hits.insert(0, touch(item, *r));
-        // The leader is in focus; the others are drawn quieter, a smaller one more so.
-        ui.focus = match level {
-            Role::Lead => 255,
-            Role::Large => 225,
-            _ => 205,
-        };
+        ui.focus = 200 + (55.0 * front) as u32;
         match level {
             Role::Lead => {
                 // What is in focus says which app it is and why it is in focus now.
@@ -448,6 +463,10 @@ pub fn paint(
         }
         ui.cv.clip = None;
         ui.focus = 255;
+        let soft = depth_blur(front, k);
+        if ui.effects && soft > 0 && level != Role::Ambient {
+            ui.cv.blur_rect(r.x * k, r.y * k, r.w * k, r.h * k, soft);
+        }
     }
     if hidden > 0 && typed.is_empty() {
         // Nothing goes missing silently: what is not shown is counted, quietly.
@@ -459,6 +478,23 @@ pub fn paint(
     }
     ask(ui, typed, &mut hits);
     hits
+}
+
+/// How far forward an activity in place `r` sits: 1 for the biggest on screen, less for
+/// smaller ones.
+fn front(placed: &[(&Item, Rect)], r: Rect) -> f32 {
+    let area = |r: &Rect| (r.w.max(0) * r.h.max(0)) as f32;
+    let most = placed.iter().map(|(_, r)| area(r)).fold(1.0, f32::max);
+    (area(&r) / most).clamp(0.0, 1.0)
+}
+
+/// The blur, in device pixels at scale `k`, for a layer that far forward: none for the
+/// front layer, a soft out-of-focus for the smallest, never so much that words are lost.
+pub fn depth_blur(front: f32, k: i32) -> i32 {
+    if front >= 0.9 {
+        return 0;
+    }
+    ((1.0 - front) * 1.4 * k as f32).round() as i32
 }
 
 /// The whole screen without animation: lay out, then paint.
