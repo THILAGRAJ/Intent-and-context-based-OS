@@ -15,7 +15,7 @@
   "postAttachCommand": "testing/codespace/start.sh",
   "forwardPorts": [6080, 8080],
   "portsAttributes": {
-    "6080": { "label": "Fabric phone (Android emulator)", "onAutoForward": "openBrowser" },
+    "6080": { "label": "Fabric phone (Android emulator)", "onAutoForward": "silent" },
     "8080": { "label": "Fabric phone (browser screen)", "onAutoForward": "openBrowser" }
   }
 }
