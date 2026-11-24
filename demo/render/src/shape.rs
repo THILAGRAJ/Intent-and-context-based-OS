@@ -94,6 +94,11 @@ impl Shape {
     /// The largest upright rectangle inside the shape that is at least `min_w` wide: where
     /// words can run in whole lines. Falls back to the widest rows when none is that wide.
     pub fn inner(&self, min_w: i32) -> Rect {
+        self.inner_at_least(min_w, 1)
+    }
+
+    /// The same, at least `min_h` tall as well; empty when there is none.
+    pub fn inner_at_least(&self, min_w: i32, min_h: i32) -> Rect {
         let n = self.rows.len();
         let mut best = (
             0i64,
@@ -117,7 +122,7 @@ impl Shape {
                     break;
                 }
                 let area = (hi - lo) as i64 * (bottom - top + 1) as i64;
-                if area > best.0 {
+                if area > best.0 && (bottom - top + 1) as i32 >= min_h {
                     best = (
                         area,
                         Rect {

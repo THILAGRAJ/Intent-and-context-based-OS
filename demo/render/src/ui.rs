@@ -47,14 +47,24 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Where a line of words starting at `x` on row `y` begins when it follows the shape's
-    /// left edge: as far left as the shape allows there, keeping `pad`, never further
-    /// right than `x`.
-    pub fn edge_x(&self, x: i32, y: i32, pad: i32) -> i32 {
-        match self.edge.as_ref().and_then(|e| e.span(y)) {
-            Some((a, _)) => (a + pad).min(x),
-            None => x,
+    /// Where a `w`-wide line of words `h` tall on row `y` starts. Inside a shape it sits
+    /// in the middle of the room the shape has on those rows, keeping `pad` from its
+    /// edges; with no shape it starts at `x`.
+    pub fn line_x(&self, x: i32, y: i32, w: i32, h: i32, pad: i32) -> i32 {
+        let Some(e) = self.edge.as_ref() else {
+            return x;
+        };
+        let (mut lo, mut hi) = (i32::MIN, i32::MAX);
+        for row in y..y + h.max(1) {
+            if let Some((a, b)) = e.span(row) {
+                lo = lo.max(a);
+                hi = hi.min(b);
+            }
         }
+        if lo == i32::MIN || hi - lo < w + 2 * pad {
+            return x;
+        }
+        lo + pad + (hi - lo - 2 * pad - w) / 2
     }
 
     /// A thin bar in device pixels, part of the decoration.

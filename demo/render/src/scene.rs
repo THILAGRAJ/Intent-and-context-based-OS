@@ -46,6 +46,8 @@ const STAGE_MIN: i32 = 240;
 /// The side of the smallest square an activity's piece may have: less cannot hold its
 /// words.
 const MIN_PIECE: i32 = 120;
+/// The least of the screen the activity in focus keeps.
+const LEAD_LEAST: f32 = 0.32;
 
 /// Where an activity sits, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,13 +194,13 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
     // the room its own essentials take (its name, what it is, its answers): an activity
     // owed less than that gets it from the others; one that cannot get it waits.
     let least = |i: &Item| {
-        let w = MIN_PIECE + 60;
-        ((fit::need(i, w, 3) + 60) * w) as f32 * 1.6
+        let w = MIN_PIECE + 30;
+        ((fit::least(i, w) + 60) * w) as f32 * 1.5
     };
     let mut kept = others.clone();
     let areas = loop {
         let rest: f32 = kept.iter().map(|i| i.share.max(1) as f32).sum();
-        let lead = (stage.share.max(1) as f32).max(rest * 0.67);
+        let lead = (stage.share.max(1) as f32).max(rest * LEAD_LEAST / (1.0 - LEAD_LEAST));
         let total = lead + rest;
         let mut a: Vec<f32> = std::iter::once(lead)
             .chain(kept.iter().map(|i| i.share.max(1) as f32))
@@ -214,12 +216,12 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
             if short <= 0.0 {
                 break;
             }
-            let spare: f32 = std::iter::once(a[0] - room_area * 0.4)
+            let spare: f32 = std::iter::once(a[0] - room_area * LEAD_LEAST)
                 .chain(kept.iter().enumerate().map(|(k, i)| a[k + 1] - least(i)))
                 .map(|v| v.max(0.0))
                 .sum();
             let take = (short / spare.max(1.0)).min(1.0);
-            a[0] -= (a[0] - room_area * 0.4).max(0.0) * take;
+            a[0] -= (a[0] - room_area * LEAD_LEAST).max(0.0) * take;
             for (k, i) in kept.iter().enumerate() {
                 let have = a[k + 1] - least(i);
                 a[k + 1] = if have < 0.0 {
@@ -244,7 +246,7 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
             .iter()
             .enumerate()
             .all(|(k, i)| a[k + 1] >= least(i) * 0.97)
-            && a[0] >= room_area * 0.39;
+            && a[0] >= room_area * (LEAD_LEAST - 0.01);
         if fits || kept.is_empty() {
             break a;
         }
@@ -263,9 +265,15 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
         room.y as f32 + room.h as f32 * 0.55,
     );
     let (rx, ry) = (room.w as f32 * 0.42, room.h as f32 * 0.42);
+    // The leader where the eye lands for what it is: a picture or words high, a video or
+    // a route nearer the middle, nudged by the activity itself so no two look alike.
+    let high = match stage.form.as_str() {
+        "media" | "trip" => 0.42,
+        _ => 0.2,
+    };
     let lead_at = (
-        room.x as f32 + room.w as f32 * (0.35 + 0.3 * home(st)),
-        room.y as f32 + room.h as f32 * 0.22,
+        room.x as f32 + room.w as f32 * (0.3 + 0.4 * home(st)),
+        room.y as f32 + room.h as f32 * (high + 0.12 * home(&stage.title)),
     );
     let n = kept.len().max(1) as f32;
     let mut wants = vec![shape::Want {
@@ -322,8 +330,8 @@ pub fn paint(
     typed: &str,
 ) -> Vec<Hit> {
     let mut hits = vec![];
-    ui.cv.px.fill(BASE);
     let st = stage.map_or("", |s| s.id.as_str());
+    tint(ui, placed, st);
     // Each other activity lights its piece of the scene in its app's colour, its light
     // flowing into its neighbours' with no edge, so different apps read as different
     // places on one scene. The leader's scene is drawn over this light, so nothing tints
@@ -428,6 +436,64 @@ pub fn paint(
     hits
 }
 
+/// The scene's ground: every piece washed in its own app's colour, the one in focus
+/// most, the colours melting into each other where pieces meet, so each activity's
+/// shape is seen without any line drawn round it.
+fn tint(ui: &mut Ui, placed: &[(&Item, Shape)], st: &str) {
+    let (w, h) = (ui.w.max(1), ui.h.max(1));
+    let mut t = crate::canvas::Canvas::new(w, h);
+    t.px.fill(BASE);
+    for (item, p) in placed {
+        if role(item, st) == Role::Ambient {
+            continue;
+        }
+        let strength = if item.id == st { 70 } else { 52 };
+        let c = crate::canvas::mix(BASE, item.light, strength);
+        for (k, (a, b)) in p.rows.iter().enumerate() {
+            let y = p.y + k as i32;
+            if y < 0 || y >= h {
+                continue;
+            }
+            for x in (*a).max(0)..(*b).min(w) {
+                t.px[(y * w + x) as usize] = c;
+            }
+        }
+    }
+    if ui.effects {
+        t.blur(16);
+    }
+    // Drawn at the panel's own scale, smoothly.
+    let k = ui.s;
+    let (cw, ch) = (ui.cv.w, ui.cv.h);
+    if k == 1 {
+        ui.cv.px.copy_from_slice(&t.px[..(cw * ch) as usize]);
+        return;
+    }
+    for y in 0..ch {
+        let fy = (y as f32 + 0.5) / k as f32 - 0.5;
+        let y0 = (fy.floor() as i32).clamp(0, h - 1);
+        let y1 = (y0 + 1).min(h - 1);
+        let ty = ((fy - y0 as f32).clamp(0.0, 1.0) * 255.0) as u32;
+        for x in 0..cw {
+            let fx = (x as f32 + 0.5) / k as f32 - 0.5;
+            let x0 = (fx.floor() as i32).clamp(0, w - 1);
+            let x1 = (x0 + 1).min(w - 1);
+            let tx = ((fx - x0 as f32).clamp(0.0, 1.0) * 255.0) as u32;
+            let top = crate::canvas::mix(
+                t.px[(y0 * w + x0) as usize],
+                t.px[(y0 * w + x1) as usize],
+                tx,
+            );
+            let low = crate::canvas::mix(
+                t.px[(y1 * w + x0) as usize],
+                t.px[(y1 * w + x1) as usize],
+                tx,
+            );
+            ui.cv.px[(y * cw + x) as usize] = crate::canvas::mix(top, low, ty);
+        }
+    }
+}
+
 /// Where an activity's words and pictures go inside its piece: the largest upright room
 /// in it, wide enough for whole lines; the leader's a little wider still.
 fn words_room(p: &Shape, lead: bool) -> Rect {
@@ -435,8 +501,8 @@ fn words_room(p: &Shape, lead: bool) -> Rect {
     // for narrower lines rather than none.
     [if lead { 240 } else { 170 }, 140, 110]
         .into_iter()
-        .map(|w| p.inner(w))
-        .find(|r| r.h >= 90)
+        .map(|w| p.inner_at_least(w, 96))
+        .find(|r| r.h >= 96)
         .unwrap_or_else(|| p.inner(90))
 }
 

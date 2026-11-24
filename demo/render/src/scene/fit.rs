@@ -268,28 +268,47 @@ pub(super) fn plan(i: &Item, w: i32, h: i32) -> Plan {
     }
 }
 
-/// The height `i`'s words need in a `w`-wide place at type scale `scale` (0 is the
-/// largest), or at the smallest scale they fit whole: what the layout gives them.
-pub(super) fn need(i: &Item, w: i32, scale: usize) -> i32 {
+/// The height `i`'s essentials alone need (its app, what it is, its answers) at the
+/// smallest scale in a `w`-wide place: less than this and it cannot be shown.
+pub(super) fn least(i: &Item, w: i32) -> i32 {
     let tw = (w - 2 * SIDE).max(80);
-    SCALES[scale.min(SCALES.len() - 1)..]
-        .iter()
-        .find_map(|s| parts_at(i, s, tw, i32::MAX / 2))
-        .map_or(0, |parts| parts.iter().map(height).sum())
+    let s = &SCALES[SCALES.len() - 1];
+    parts_at(i, s, tw, i32::MAX / 2).map_or(lh(s.title) * 3, |parts| {
+        parts
+            .iter()
+            .filter(|p| matches!(p, Part::Kicker | Part::Title(..) | Part::Actions(..)))
+            .map(height)
+            .sum()
+    })
 }
 
 /// Draw `i` in place `r` as `p` plans it. The words are inset from the screen's edges.
 pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut Vec<Hit>) {
-    let mut y = r.y + 2;
+    // Inside a shape the words gather round its middle, so the block sits where the shape
+    // is fullest rather than at the top of a box.
+    let total: i32 = p.parts.iter().map(|q| height(q) + p.air).sum::<i32>()
+        + p.pic
+            .filter(|v| v.y == 0 && v.x == 0)
+            .map_or(0, |v| v.h + 8);
+    let top = match ui.edge.as_ref() {
+        Some(e) => {
+            let cy = e.centre().1 as i32;
+            (cy - total / 2).clamp(r.y, (r.y + r.h - total).max(r.y))
+        }
+        None => r.y,
+    };
+    let mut y = top + 2;
     if let Some(v) = p.pic {
-        let vr = Rect {
+        let mut vr = Rect {
             x: x + v.x,
-            y: r.y + v.y,
+            y: top + v.y,
             ..v
         };
+        if v.x == 0 {
+            vr.x = ui.line_x(x, vr.y, vr.w, vr.h, EDGE_PAD);
+        }
         let (cx, cy) = ((vr.x + vr.w / 2) as f32, (vr.y + vr.h / 2) as f32);
         // Its own light spills round the picture, past the place, so it shows no edge.
-        let clip = ui.cv.clip.take();
         ui.glow(
             cx,
             cy,
@@ -297,66 +316,56 @@ pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut 
             i.light,
             130 + i.heat as u32,
         );
-        ui.cv.clip = clip;
         if let Some(piece) = visual_piece(i) {
             piece_visual(ui, i, piece, vr);
         }
-        if vr.x == x && vr.y == r.y {
+        if v.x == 0 && v.y == 0 {
             y += vr.h + 8;
         }
     }
     let w = p.text_w;
     let strong = 225 + i.heat as u32 * 30 / 100;
-    let base = x;
+    // Each line sits in the middle of the shape at its own height, so the words take the
+    // outline of their shape: a slanted border slants the text, a round one rounds it.
     for part in &p.parts {
-        // Words follow the shape's left edge, so a slanted border is met by slanted text.
-        let x0 = base;
-        let x = ui.edge_x(base, y, EDGE_PAD);
         match part {
             Part::Kicker => {
                 let mut k = kicker(i);
                 if ui.width(Size::Small, &k) > w - 22 {
                     k = if i.app.is_empty() { &i.form } else { &i.app }.to_lowercase();
                 }
-                app_line_text(ui, i, x, y, w, &k);
+                let kw = (ui.width(Size::Small, &k) + 22).min(w);
+                let lx = ui.line_x(x, y, kw, ui.lh(Size::Small), EDGE_PAD);
+                app_line_text(ui, i, lx, y, kw, &k);
             }
             Part::Figure(fig, unit, s) => {
-                let fw = ui.text(*s, x, y, fig, FG, 250);
+                let fw = ui.width(*s, fig) + 6 + ui.width(Size::Small, unit);
+                let lx = ui.line_x(x, y, fw, ui.lh(*s), EDGE_PAD);
+                let nw = ui.text(*s, lx, y, fig, FG, 250);
                 let uy = y + ui.lh(*s) - ui.lh(Size::Small) - 8;
-                ui.text(Size::Small, x + fw + 6, uy, unit, ink(i.light), 240);
+                ui.text(Size::Small, lx + nw + 6, uy, unit, ink(i.light), 240);
             }
-            Part::Title(rows, s) => {
-                let mut ty = y;
-                for t in rows {
-                    let rx = ui.edge_x(x0, ty, EDGE_PAD);
-                    ui.text(*s, rx, ty, t, FG, strong);
-                    ty += ui.lh(*s);
-                }
-            }
-            Part::Note(rows) => {
-                let mut ty = y;
-                for t in rows {
-                    let rx = ui.edge_x(x0, ty, EDGE_PAD);
-                    ui.text(Size::Small, rx, ty, t, NOTE, 245);
-                    ty += ui.lh(Size::Small);
-                }
-            }
+            Part::Title(rows, s) => rows_in(ui, rows, *s, x, y, FG, strong),
+            Part::Note(rows) => rows_in(ui, rows, Size::Small, x, y, NOTE, 245),
             Part::Time => {
-                time_line(ui, i, x, y + 2, w);
+                let tw = w.min(220);
+                let lx = ui.line_x(x, y, tw, 14, EDGE_PAD);
+                time_line(ui, i, lx, y + 2, tw);
             }
-            Part::Facts(rows, s) => {
-                let mut ty = y;
-                for t in rows {
-                    let rx = ui.edge_x(x0, ty, EDGE_PAD);
-                    ui.text(*s, rx, ty, t, DIM, 240);
-                    ty += ui.lh(*s);
-                }
+            Part::Facts(rows, s) => rows_in(ui, rows, *s, x, y, DIM, 240),
+            Part::Voice => {
+                let lx = ui.line_x(x, y, w.min(90), 14, EDGE_PAD);
+                waves(ui, i, lx, y + 2, w.min(90), 14)
             }
-            Part::Voice => waves(ui, i, x, y + 2, w.min(90), 14),
             Part::Actions(rows) => {
                 let mut ay = y + 4;
                 for row in rows {
-                    let mut lx = x;
+                    let rw: i32 = row
+                        .iter()
+                        .map(|a| ui.width(Size::Body, a) + 22)
+                        .sum::<i32>()
+                        - 22;
+                    let mut lx = ui.line_x(x, ay, rw, ui.lh(Size::Body), EDGE_PAD);
                     for a in row {
                         lx += link(ui, i, a, lx, ay, hits) + 22;
                     }
@@ -365,6 +374,17 @@ pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut 
             }
         }
         y += height(part) + p.air;
+    }
+}
+
+/// Lines of words, each in the middle of the shape at its own height.
+fn rows_in(ui: &mut Ui, rows: &[String], s: Size, x: i32, y: i32, c: u32, a: u32) {
+    let mut ty = y;
+    for t in rows {
+        let tw = ui.width(s, t);
+        let lx = ui.line_x(x, ty, tw, ui.lh(s), EDGE_PAD);
+        ui.text(s, lx, ty, t, c, a);
+        ty += ui.lh(s);
     }
 }
 
