@@ -42,7 +42,9 @@ const AMBIENT_H: i32 = 26;
 /// The least height the leader keeps.
 const STAGE_MIN: i32 = 240;
 /// The least room an activity beside or under the leader needs to say anything.
-const ARM_MIN_W: i32 = 140;
+/// The glance line at the top: how tall, and how many it holds.
+const GLANCE_H: i32 = 34;
+const GLANCE_MAX: usize = 2;
 const ARM_MIN_H: i32 = 88;
 
 /// Where an activity sits, in logical pixels.
@@ -144,72 +146,30 @@ fn need(i: &Item, w: i32) -> i32 {
     26 + fit::need(i, w, 0) + visual + pill_h_logical() + 24
 }
 
-/// The most height `i` can fill well in a `w`-wide place: its words at their largest,
-/// with air, and its picture.
-fn fills(i: &Item, w: i32) -> i32 {
-    let pic = if visual_piece(i).is_some() { 160 } else { 0 };
-    fit::need(i, w, 0) * 4 / 3 + pic
+/// One layer's depth on the scene: how far it is set in from the edge, which edge, and
+/// the type scale its words start from. Nearer layers are wider and larger; each one
+/// further back steps in from alternate sides, so the layers read as depth, not a list.
+fn depth_of(rank: usize, w: i32) -> (i32, i32, usize) {
+    let step = (w / 9).clamp(24, 64);
+    let inset = step * rank.min(3) as i32;
+    let x = if rank % 2 == 1 { inset } else { 0 };
+    (x, w - inset, rank.min(3))
 }
 
-/// Split `r` among `items`, side by side when `across`, else one above another: each
-/// keeps room for its words, and the rest goes in proportion to share, so a more
-/// important activity is larger.
-fn split(r: Rect, items: &[&Item], across: bool) -> Vec<(String, Rect)> {
-    let (mut at, len) = if across { (r.x, r.w) } else { (r.y, r.h) };
-    let least = if across { ARM_MIN_W } else { ARM_MIN_H };
-    let n = items.len() as i32;
-    let spare = (len - least * n).max(0);
-    // The first, more important, weighs double: the second is clearly larger than the
-    // third, never the same size.
-    let weight = |k: usize, i: &Item| i.share.max(1) as i32 * if k == 0 { 2 } else { 1 };
-    let total: i32 = items
-        .iter()
-        .enumerate()
-        .map(|(k, i)| weight(k, i))
-        .sum::<i32>()
-        .max(1);
-    let end = at + len;
-    let mut out = vec![];
-    for (k, i) in items.iter().enumerate() {
-        let size = if k + 1 == items.len() {
-            end - at
-        } else if spare == 0 {
-            len / n
-        } else {
-            least + spare * weight(k, i) / total
-        };
-        let p = if across {
-            Rect {
-                x: at,
-                w: size,
-                ..r
-            }
-        } else {
-            Rect {
-                y: at,
-                h: size,
-                ..r
-            }
-        };
-        out.push((i.id.clone(), p));
-        at += size;
-    }
-    out
-}
-
-/// Place every shown activity on a `w` x `h` scene from the situation, never in a column:
-/// - the leader takes room in proportion to how much it matters against the others shown,
-///   at least half the scene, its visual lighting the whole room;
-/// - the others share what it leaves: beside it, the one it is about and anything on a
-///   clock; under it, the rest side by side; each sized by its own share;
-/// - a leader whose visual wants the width (a picture, a video, a route) keeps it when
-///   few others are shown, and they sit side by side beneath it;
+/// Place every shown activity on a `w` x `h` scene, as layers over the leader's scene,
+/// from the situation:
+/// - the leader's visual lights the whole screen, and its words take the room they need
+///   (more when it matters more against the others), from the top;
+/// - every other activity is a layer on that scene, full width when it is near and
+///   stepped in, smaller and further back the less it matters. None is split beside
+///   another: layers never form columns or tiles;
+/// - a layer gets the height its words and pieces need at its scale, and spare room
+///   goes first to the one that matters most, so nothing sits half empty;
+/// - what does not fit as a layer folds into the glance line at the top, a few words
+///   each, instead of being squeezed small;
 /// - background audio and the Ask orb run along the bottom edge.
 ///
-/// As shares change, the leader grows and the others give way at their shared edges, so
-/// a rising activity grows in place and only the activities a change concerns move.
-/// Nothing has a frame: activities are told apart by their own light, their app's name
-/// and the space between them.
+/// As shares change, layers grow, shrink and step forward or back in place.
 pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
     let stage = stage_of(s);
     let st = stage.id.as_str();
@@ -220,32 +180,99 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
         .copied()
         .filter(|i| i.id != st && level(i) != Role::Ambient)
         .collect();
-    // What the leader is about comes first, then a question waiting for an answer, then
-    // the hub's order.
-    others.sort_by_key(|i| (i.near != st, i.form != "confirm"));
+    // Nearest come first: what the leader is about, then a question waiting for an
+    // answer, then the more an activity matters, the nearer.
+    others.sort_by_key(|i| {
+        (
+            i.near != st,
+            i.form != "confirm",
+            std::cmp::Reverse(i.share),
+        )
+    });
     let bottom = h - BOTTOM;
-    let room = Rect {
-        x: 0,
-        y: TOP,
-        w,
-        h: bottom - TOP,
-    };
     let mut out = vec![];
-    if others.is_empty() {
-        out.push((stage.id.clone(), room));
-    } else {
-        // One beside the leader only when its content fills a place as tall as the
-        // leader's; else all of them sit under it.
-        out = arrange(stage, &others, room, w, true);
-        let side = out
-            .iter()
-            .skip(1)
-            .find(|(_, r)| r.x > 0 && r.y == TOP)
-            .and_then(|(id, r)| others.iter().find(|i| &i.id == id).map(|i| (i, *r)));
-        if let Some((i, r)) = side
-            && fills(i, r.w) * 5 < r.h * 3
-        {
-            out = arrange(stage, &others, room, w, false);
+    // Each layer's least and best height at its depth.
+    let size = |rank: usize, i: &Item| {
+        let (_, lw, scale) = depth_of(rank, w);
+        let pic = if visual_piece(i).is_some() { 72 } else { 0 };
+        let least = (fit::need(i, lw, 3) + 16).max(ARM_MIN_H);
+        let best = (fit::need(i, lw, scale) + 24 + pic).max(least);
+        (least, best)
+    };
+    let room = bottom - TOP;
+    let total: u32 = items
+        .iter()
+        .map(|i| i.share.max(1) as u32)
+        .sum::<u32>()
+        .max(1);
+    let part = (stage.share.max(1) as f32 / total as f32).clamp(0.45, 0.85);
+    // The leader first: the room its content needs, up to what its share allows.
+    let stage_least = need(stage, w)
+        .min((room as f32 * part) as i32)
+        .max(STAGE_MIN)
+        .min(room);
+    // Layers in order of how much they matter, while their least heights fit; the
+    // rest fold into the glance line.
+    let mut layers: Vec<(&Item, i32, i32)> = vec![];
+    let mut glance: Vec<&Item> = vec![];
+    let glance_h = GLANCE_H;
+    let mut used = stage_least;
+    for i in &others {
+        let (least, best) = size(layers.len() + 1, i);
+        let strip = if glance.is_empty() && others.len() > layers.len() + 1 {
+            glance_h
+        } else {
+            0
+        };
+        if glance.is_empty() && used + least + strip <= room {
+            used += least;
+            layers.push((i, least, best));
+        } else {
+            glance.push(i);
+        }
+    }
+    glance.truncate(GLANCE_MAX);
+    let top = TOP + if glance.is_empty() { 0 } else { glance_h };
+    let room = bottom - top;
+    let mut stage_h = stage_least.min(room - layers.iter().map(|l| l.1).sum::<i32>());
+    // Spare room: to the layers in order, up to what each can fill; whatever is left
+    // goes to the leader.
+    let mut spare = room - stage_h - layers.iter().map(|l| l.1).sum::<i32>();
+    let mut heights: Vec<i32> = layers.iter().map(|l| l.1).collect();
+    for (k, (_, least, best)) in layers.iter().enumerate() {
+        let more = (best - least).min(spare).max(0);
+        heights[k] += more;
+        spare -= more;
+    }
+    stage_h += spare;
+    out.push((
+        stage.id.clone(),
+        Rect {
+            x: 0,
+            y: top,
+            w,
+            h: stage_h,
+        },
+    ));
+    let mut y = top + stage_h;
+    for (k, ((i, _, _), lh)) in layers.iter().zip(heights).enumerate() {
+        let (x, lw, _) = depth_of(k + 1, w);
+        out.push((i.id.clone(), Rect { x, y, w: lw, h: lh }));
+        y += lh;
+    }
+    if !glance.is_empty() {
+        let n = glance.len() as i32;
+        for (k, i) in glance.iter().enumerate() {
+            let k = k as i32;
+            out.push((
+                i.id.clone(),
+                Rect {
+                    x: w * k / n,
+                    y: TOP,
+                    w: w * (k + 1) / n - w * k / n,
+                    h: glance_h,
+                },
+            ));
         }
     }
     for a in items
@@ -266,100 +293,6 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
     out
 }
 
-/// The leader and the others in `room`, with one beside the leader when `beside`.
-fn arrange(
-    stage: &Item,
-    others: &[&Item],
-    room: Rect,
-    w: i32,
-    beside: bool,
-) -> Vec<(String, Rect)> {
-    let mut out = vec![];
-    // The leader's part of the room, from its share against the others shown.
-    let total: u32 = std::iter::once(stage)
-        .chain(others.iter().copied())
-        .map(|i| i.share.max(1) as u32)
-        .sum();
-    let part = (stage.share.max(1) as f32 / total as f32).clamp(0.5, 0.82);
-    let wants_width = matches!(stage.form.as_str(), "product" | "media" | "trip");
-    // Beside the leader: one activity, what it is about or else the first, and only when
-    // it leaves others to sit under it, so the side never becomes a column.
-    let beside_n = usize::from(beside && !(wants_width && others.len() <= 2) && others.len() > 1);
-    let fw = if beside_n == 0 {
-        1.0
-    } else {
-        part.sqrt().clamp(0.55, 0.62)
-    };
-    let lead_w = ((w as f32 * fw) as i32).min(w - if beside_n > 0 { ARM_MIN_W } else { 0 });
-    // Under it, side by side, only as many as keep their words whole.
-    let fit = (w / ARM_MIN_W).clamp(1, 3) as usize;
-    let under: Vec<&Item> = others[beside_n..].iter().copied().take(fit).collect();
-    let mut lead_h = if under.is_empty() {
-        room.h
-    } else {
-        // Only the room its content needs, up to what its share allows: a leader never
-        // keeps empty space the others could use.
-        // It stays the largest: more than half the height over a single other, and
-        // over two sharing the width, enough to stay larger than either.
-        let by_share = (room.h as f32 * part / fw) as i32;
-        let least = if under.len() == 1 {
-            room.h / 2 + 1
-        } else {
-            room.h * 2 / 5
-        };
-        need(stage, lead_w)
-            .min(by_share)
-            .max(least)
-            .clamp(STAGE_MIN, room.h - ARM_MIN_H)
-    };
-    let mut under = under;
-    // The ones under it take no more height than their content can fill at its
-    // largest; the rest stays with the leader.
-    if !under.is_empty() {
-        let each = w / under.len() as i32;
-        let fill = under
-            .iter()
-            .map(|u| fills(u, each))
-            .max()
-            .unwrap_or(0)
-            .max(ARM_MIN_H);
-        lead_h = lead_h.max(room.h - fill).min(room.h - ARM_MIN_H);
-    }
-    if room.h - lead_h < ARM_MIN_H {
-        under.clear();
-        lead_h = room.h;
-    }
-    out.push((
-        stage.id.clone(),
-        Rect {
-            x: 0,
-            y: TOP,
-            w: lead_w,
-            h: lead_h,
-        },
-    ));
-    if beside_n > 0 {
-        let side = Rect {
-            x: lead_w,
-            y: TOP,
-            w: w - lead_w,
-            h: lead_h,
-        };
-        out.extend(split(side, &others[..beside_n], false));
-    }
-    if !under.is_empty() {
-        let low = Rect {
-            x: 0,
-            y: TOP + lead_h,
-            w,
-            h: room.h - lead_h,
-        };
-        // Under the leader they always sit side by side, never one under another.
-        out.extend(split(low, &under, true));
-    }
-    out
-}
-
 /// Draw the scene with activities at the given places: the leader's visual behind
 /// everything, the other activities' pieces on it, what changed at the top and Ask below.
 /// `stage` is the activity whose visual fills the background, `why` says what last
@@ -376,12 +309,20 @@ pub fn paint(
 ) -> Vec<Hit> {
     let mut hits = vec![];
     ui.cv.px.fill(BASE);
-    let stage_rect = stage.and_then(|st| placed.iter().find(|(i, _)| i.id == st.id).map(|p| p.1));
-    if let (Some(st), Some(r)) = (stage, stage_rect) {
-        let full = ui.h * 3 / 5;
-        backdrop(ui, st, r, full);
-    }
     let st = stage.map_or("", |s| s.id.as_str());
+    // Each other activity lights its part of the scene in its app's colour, its light
+    // flowing into its neighbours' with no edge, so different apps read as different
+    // layers on one scene. The leader's scene is drawn over this light, so nothing
+    // tints the activity in focus.
+    for (item, r) in placed {
+        if item.id == st || role(item, st) == Role::Ambient || r.w < 6 || r.h <= GLANCE_H + 4 {
+            continue;
+        }
+        let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
+        let reach = r.w.max(r.h) as f32 * 0.75;
+        ui.glow(cx, cy, reach, item.light, 95);
+        ui.glow(cx, (r.y + 18) as f32, reach * 0.45, item.light, 60);
+    }
     // A trip on screen keeps its streets faintly under the whole scene, leading or not.
     if let Some((trip, _)) = placed.iter().find(|(i, _)| i.form == "trip" && i.id != st) {
         let (w, h) = (ui.w as f32, ui.h as f32);
@@ -395,17 +336,10 @@ pub fn paint(
         };
         faint_route(ui, trip, r);
     }
-    // Each other activity lights its own part of the scene in its app's colour, its light
-    // flowing into its neighbours' with no edge, so different apps read as different
-    // places on one screen.
-    for (item, r) in placed {
-        if item.id == st || role(item, st) == Role::Ambient || r.w < 6 || r.h < 6 {
-            continue;
-        }
-        let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
-        let reach = r.w.max(r.h) as f32 * 0.75;
-        ui.glow(cx, cy, reach, item.light, 95);
-        ui.glow(cx, (r.y + 18) as f32, reach * 0.45, item.light, 60);
+    let stage_rect = stage.and_then(|st| placed.iter().find(|(i, _)| i.id == st.id).map(|p| p.1));
+    if let (Some(st), Some(r)) = (stage, stage_rect) {
+        let full = ui.h * 3 / 5;
+        backdrop(ui, st, r, full);
     }
     // Depth: the biggest activity is in front, sharp and bright; the others sit behind it,
     // softer and quieter the smaller they are. Depth follows size, so when places glide
@@ -493,6 +427,7 @@ fn draw_item(
             };
             stage_words(ui, item, words, hits)
         }
+        _ if level != Role::Ambient && r.h <= GLANCE_H + 4 => glance(ui, item, r),
         _ if item.near == st && !st.is_empty() && r.w > 300 => near(ui, item, r, hits),
         Role::Ambient => ambient(ui, item, r),
         _ => block(ui, item, r, hits),
@@ -600,7 +535,7 @@ fn price(i: &Item) -> (Option<String>, Vec<String>) {
 fn backdrop(ui: &mut Ui, st: &Item, r: Rect, full: i32) {
     // While an activity grows into the stage its visual grows in strength with it, so the
     // background is handed over in place rather than swapped.
-    let k = (r.h as f32 / full.max(1) as f32).clamp(0.1, 1.0);
+    let k = (r.h as f32 / full.clamp(1, STAGE_MIN) as f32).clamp(0.1, 1.0);
     let a = |v: u32| (v as f32 * k) as u32;
     let (w, h) = (ui.w as f32, ui.h as f32);
     if st.form == "trip" {
@@ -640,13 +575,6 @@ fn backdrop(ui: &mut Ui, st: &Item, r: Rect, full: i32) {
             ui.glow(w * 0.9, (r.y + r.h) as f32, w * 0.6, st.light, a(30));
         }
     }
-    // Below the stage the scene settles into the calm base.
-    let s = ui.s;
-    let end = (r.y + r.h) * s;
-    ui.cv.fade_rows(end - 90 * s, end + 30 * s, BASE, 150);
-    let below = end + 30 * s;
-    let (cw, ch) = (ui.cv.w, ui.cv.h);
-    ui.cv.fill_rect(0, below, cw, ch - below, BASE, 150);
     // The room stays lit in the leader's colour, as the sample designs light it.
     ui.glow(w * 0.3, h * 0.55, w * 1.3, st.light, a(70));
     ui.glow(w * 0.8, h * 0.2, w * 0.9, st.light, a(40));
@@ -1018,6 +946,23 @@ fn figure(i: &Item) -> Option<(String, String)> {
         return Some((at.to_string(), format!("of {of}")));
     }
     price(i).0.map(|p| (p, String::new()))
+}
+
+/// An activity folded into the glance line: its app's mark, then its key figure and
+/// name, as many whole words as fit on one line.
+fn glance(ui: &mut Ui, i: &Item, r: Rect) {
+    let x = r.x + if r.x <= 0 { SIDE } else { INSIDE };
+    let cy = r.y + r.h / 2;
+    let mw = app_mark(ui, i, x, cy);
+    let words = match figure(i) {
+        Some((n, unit)) if !unit.is_empty() => format!("{n} {unit} · {}", i.title),
+        Some((n, _)) => format!("{} · {n}", i.title),
+        None => i.title.clone(),
+    };
+    let tw = r.x + r.w - INSIDE - x - mw;
+    let t = whole_parts(ui, Size::Small, &words, tw);
+    let y = cy - ui.lh(Size::Small) / 2;
+    ui.text(Size::Small, x + mw, y, &t, ink(i.light), 235);
 }
 
 /// The app's mark: a small disc in its colour with its initial, so an app is known at a

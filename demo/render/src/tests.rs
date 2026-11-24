@@ -296,14 +296,10 @@ fn the_leader_leads_and_the_others_take_what_it_leaves() {
     }
 }
 
-#[test]
-fn activities_never_stack_in_a_column() {
-    // Whatever the situation, two or more activities around the leader never line up one
-    // under another at the same place and width, as a list would.
+fn situations() -> Vec<Screen> {
     let mut cases = vec![];
-    for n in 2..=4 {
+    for n in 1..=5 {
         let mut s = shaped();
-        s.rest.retain(|i| i.id != "music");
         s.rest.truncate(n);
         cases.push(s.clone());
         for form in ["agenda", "trip", "media"] {
@@ -315,22 +311,91 @@ fn activities_never_stack_in_a_column() {
         grown.leader.share = 70;
         cases.push(grown);
     }
-    for s in &cases {
+    cases
+}
+
+#[test]
+fn activities_are_layers_never_tiles() {
+    // Whatever the situation: one activity to a band of the screen, never two side by
+    // side (only the one-line glance at the top holds a few), and each layer set in
+    // differently from the one before, so their edges never line up into a column.
+    for s in &situations() {
         let o = others(s, 360, 760);
-        if o.len() < 2 {
-            continue;
+        for (k, a) in o.iter().enumerate() {
+            for b in &o[k + 1..] {
+                let rows_meet = a.y < b.y + b.h && b.y < a.y + a.h;
+                assert!(!rows_meet, "side by side: {a:?} {b:?}");
+            }
         }
-        let column = o.iter().all(|r| r.x == o[0].x && r.w == o[0].w);
-        assert!(!column, "a column for {} with {o:?}", s.leader.form);
-        // Nor a thin sidebar: every activity keeps room for its words.
-        for r in &o {
-            assert!(r.w >= 140, "too narrow for {}: {r:?}", s.leader.form);
+        for p in o.windows(2) {
+            assert!(
+                p[0].x != p[1].x || p[0].w != p[1].w,
+                "layers line up: {o:?}"
+            );
         }
-        // Nothing stacks beside the leader.
-        let lead = scene::layout(s, 360, 760)[0].1;
-        let beside = o.iter().filter(|r| r.x >= lead.x + lead.w).count();
-        assert!(beside <= 1, "a stack beside the leader: {o:?}");
     }
+}
+
+/// The longest straight step in brightness across the frame, along rows or columns: a
+/// boundary that stays sharp for more than a few pixels to either side. Text and
+/// buttons make short ones; a box or tile edge makes a long one.
+fn longest_straight_edge(cv: &Canvas) -> (i32, i32) {
+    let lum = |x: i32, y: i32| {
+        let (r, g, b) = canvas::rgb(cv.get(x.clamp(0, cv.w - 1), y.clamp(0, cv.h - 1)));
+        (r * 3 + g * 6 + b) as i32 / 10
+    };
+    let step = |a: (i32, i32), b: (i32, i32), c: (i32, i32), d: (i32, i32)| {
+        (lum(a.0, a.1) - lum(b.0, b.1)).abs() > 14 && (lum(c.0, c.1) - lum(d.0, d.1)).abs() > 14
+    };
+    let (mut across, mut down) = (0, 0);
+    for y in 6..cv.h - 6 {
+        let mut run = 0;
+        for x in 0..cv.w {
+            run = if step((x, y - 1), (x, y + 1), (x, y - 6), (x, y + 6)) {
+                run + 1
+            } else {
+                0
+            };
+            across = across.max(run);
+        }
+    }
+    for x in 6..cv.w - 6 {
+        let mut run = 0;
+        for y in 0..cv.h {
+            run = if step((x - 1, y), (x + 1, y), (x - 6, y), (x + 6, y)) {
+                run + 1
+            } else {
+                0
+            };
+            down = down.max(run);
+        }
+    }
+    (across, down)
+}
+
+#[test]
+fn no_box_or_tile_edge_shows_on_screen() {
+    // Checked on the drawn frame itself: no straight edge runs across a good part of the
+    // screen, so no activity ever shows as a box, card or tile.
+    for s in &situations() {
+        let mut cv = Canvas::new(360, 760);
+        draw(&mut cv, "phone", s, "");
+        let (across, down) = longest_straight_edge(&cv);
+        assert!(
+            across < 150 && down < 150,
+            "an edge {across} across, {down} down for {}",
+            s.leader.form
+        );
+    }
+}
+
+#[test]
+fn the_edge_check_sees_a_box() {
+    let mut cv = Canvas::new(360, 760);
+    cv.px.fill(scene::BASE);
+    cv.fill_rect(20, 200, 300, 260, 0x3a4060, 255);
+    let (across, down) = longest_straight_edge(&cv);
+    assert!(across >= 150 && down >= 150);
 }
 
 #[test]
