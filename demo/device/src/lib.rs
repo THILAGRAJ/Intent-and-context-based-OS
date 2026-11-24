@@ -253,36 +253,18 @@ impl App {
             .screen
             .as_ref()
             .is_some_and(|old| ids(old) != ids(&s) || old.held != s.held);
-        let from = self.frame.clone();
         if fabric_render::shares_screen(&self.kind) {
-            let old_stage = self
-                .screen
-                .as_ref()
-                .map(|o| fabric_render::scene::stage(o).id.clone());
-            let new_stage = old_stage.is_some_and(|o| o != fabric_render::scene::stage(&s).id);
+            // Every change is drawn by the activities themselves: the ones whose place
+            // changed move there, a riser grows from its own place into the stage, and
+            // the rest of the screen holds still. Nothing fades or blurs the whole screen.
             self.rearrange(&s, Instant::now());
             self.screen = Some(s);
             self.received = Instant::now();
             self.drawn_secs = 0;
             self.redraw();
-            if new_stage {
-                // The background changes hands: the old scene softens away while the new
-                // one comes into focus, as the activities glide to their new places.
-                let (mut from_blur, mut to_blur) = (from.clone(), self.frame.clone());
-                if self.effects {
-                    from_blur.blur(10 * self.scale);
-                    to_blur.blur(10 * self.scale);
-                }
-                self.transition = Some(Transition {
-                    from,
-                    from_blur,
-                    to_blur,
-                    start: Instant::now(),
-                    length: MORPH,
-                });
-            }
             return;
         }
+        let from = self.frame.clone();
         self.screen = Some(s);
         self.received = Instant::now();
         self.drawn_secs = 0;
@@ -319,19 +301,22 @@ impl App {
             .filter_map(|(id, r)| all.iter().find(|i| i.id == id).map(|i| ((*i).clone(), r)))
             .collect();
         let now_at = self.current_places(now);
+        // A newcomer slides in from the side of the screen nearest its place; one that
+        // leaves slides out the same way.
+        let off = |r: &Rect| r.offscreen(w);
         let mut moves: Vec<(Item, Rect, Rect)> = to
             .iter()
             .map(|(i, r)| {
                 let from = now_at
                     .iter()
                     .find(|(o, _)| o.id == i.id)
-                    .map_or(r.collapsed(), |(_, f)| *f);
+                    .map_or(off(r), |(_, f)| *f);
                 (i.clone(), from, *r)
             })
             .collect();
         for (o, f) in now_at {
             if !to.iter().any(|(i, _)| i.id == o.id) {
-                moves.push((o, f, f.collapsed()));
+                moves.push((o, f, off(&f)));
             }
         }
         let changed = moves.iter().any(|(_, a, b)| a != b);
@@ -344,11 +329,14 @@ impl App {
         match &self.morph {
             Some(m) if now - m.start < MORPH => {
                 let t = (now - m.start).as_secs_f32() / MORPH.as_secs_f32();
-                let ease = t * t * (3.0 - 2.0 * t);
+                // Eased out: a move already under way when the next moment arrives carries
+                // on from where it is at the speed it has, so steady growth looks steady.
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let w = self.frame.w / self.scale;
                 m.moves
                     .iter()
                     .map(|(i, a, b)| (i.clone(), a.lerp(b, ease)))
-                    .filter(|(_, r)| r.h > 0)
+                    .filter(|(_, r)| r.h > 0 && r.x < w && r.x + r.w > 0)
                     .collect()
             }
             _ => self.places.clone(),

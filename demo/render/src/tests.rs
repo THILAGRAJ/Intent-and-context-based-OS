@@ -260,26 +260,51 @@ fn activities_without_a_share_stay_hidden() {
 }
 
 #[test]
-fn the_scene_flows_from_the_stage_down_to_the_ambient_line() {
+fn the_others_share_the_space_under_the_stage_as_a_mosaic() {
     let placed = scene::layout(&shaped(), 360, 760);
     let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
     assert_eq!(placed[0].0, "shoe", "the stage comes first");
-    assert!(r("shoe").h > r("ride").h);
-    // Small activities with words only share a band; the ambient line sits above Ask.
-    assert_eq!(r("reel").y, r("arun").y, "side by side");
-    assert!(r("reel").w < 360 && r("reel").w + r("arun").w <= 360);
+    let area = |id: &str| r(id).w * r(id).h;
+    assert!(area("shoe") > area("ride"));
+    // The first of the others takes a column; the next ones share the rest of the width,
+    // one above the other, each with an area that follows its share.
+    assert_eq!(r("ride").y, r("reel").y, "side by side");
+    assert_eq!(r("reel").x, r("arun").x, "one above the other");
+    assert!(r("reel").y < r("arun").y);
+    assert!(area("ride") > area("arun") && area("arun") > area("reel"));
     assert!(r("music").y > 640 && r("music").h < 40);
-    let mut ys: Vec<(i32, i32)> = placed
-        .iter()
-        .filter(|(i, _)| i != "music")
-        .map(|(_, a)| (a.y, a.y + a.h))
-        .collect();
-    ys.sort();
-    for p in ys.windows(2) {
-        assert!(p[0].1 <= p[1].0 || p[0].0 == p[1].0, "no overlap: {ys:?}");
+    for (i, a) in &placed {
+        assert!(
+            a.x >= 0 && a.y >= 0 && a.x + a.w <= 360 && a.y + a.h <= 760,
+            "{i}"
+        );
+        for (j, b) in &placed {
+            let apart =
+                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(i == j || apart, "{i} and {j} overlap");
+        }
     }
-    for (_, a) in &placed {
-        assert!(a.y >= 0 && a.y + a.h <= 760);
+}
+
+#[test]
+fn a_growing_share_moves_only_the_edge_it_shares() {
+    // The ride's share rises; the others keep their order and side, only giving way.
+    let s = shaped();
+    let mut grown = shaped();
+    grown.rest[0].share = 40;
+    let (a, b) = (scene::layout(&s, 360, 760), scene::layout(&grown, 360, 760));
+    let ids = |v: &[(String, scene::Rect)]| v.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&a), ids(&b), "nobody changes place");
+    let r = |v: &[(String, scene::Rect)], id: &str| v.iter().find(|p| p.0 == id).unwrap().1;
+    assert!(r(&b, "ride").w > r(&a, "ride").w, "the ride widens");
+    assert_eq!(r(&a, "ride").x, r(&b, "ride").x);
+    for id in ["reel", "arun"] {
+        let (x, y) = (r(&a, id), r(&b, id));
+        assert_eq!(
+            (x.x + x.w, x.y < r(&a, "arun").y + 1),
+            (y.x + y.w, y.y < r(&b, "arun").y + 1),
+            "{id} keeps its side"
+        );
     }
 }
 
@@ -381,4 +406,47 @@ fn activities_never_line_up_as_a_list() {
         others.iter().any(|(x, _)| *x > 0),
         "something sits off the left edge: {places:?}"
     );
+}
+
+#[test]
+fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
+    // Places are kept, not ranked, so a confirmation can arrive last, in the narrowest
+    // corner of a full phone. It must still show what it asks and both answers.
+    let mut s = shaped();
+    s.rest.push(Item {
+        id: "confirm".into(),
+        title: "Order Feather Run 3?".into(),
+        form: "confirm".into(),
+        lines: vec!["₹8,999 · UPI".into()],
+        actions: vec!["Confirm".into(), "Cancel".into()],
+        pieces: vec!["title".into(), "facts".into(), "actions".into()],
+        share: 12,
+        role: Role::Large as u8,
+        depth: 4,
+        ..Item::default()
+    });
+    let places = scene::layout(&s, 360, 760);
+    let r = places
+        .iter()
+        .find(|(id, _)| id == "confirm")
+        .expect("shown")
+        .1;
+    assert!(r.w >= 150 && r.h >= 70, "room for its words: {r:?}");
+    let mut cv = Canvas::new(360, 760);
+    let hits = draw(&mut cv, "phone", &s, "");
+    for a in ["act:confirm:Confirm", "act:confirm:Cancel"] {
+        let h = hits
+            .iter()
+            .find(|h| h.input == a)
+            .unwrap_or_else(|| panic!("{a} in {r:?}"));
+        assert!(
+            r.x <= h.x && h.x + h.w <= r.x + r.w + 10 && r.y <= h.y && h.y + h.h <= r.y + r.h + 10,
+            "{a} inside its place: {h:?} in {r:?}"
+        );
+    }
+    let lit = (r.y..r.y + r.h)
+        .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
+        .filter(|&(x, y)| cv.get(x, y) > 0xb0b0b0)
+        .count();
+    assert!(lit > 150, "its title and facts are drawn");
 }

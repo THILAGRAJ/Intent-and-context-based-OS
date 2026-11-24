@@ -340,12 +340,19 @@ fn a_device_that_falls_behind_drops_costly_effects() {
 }
 
 #[test]
-fn a_new_stage_hands_over_the_background_softly() {
+fn a_new_stage_grows_from_its_place_and_nothing_else_fades() {
     let mut app = App::new("phone".into());
     app.on_msg(screen("shoe"));
     settle(&mut app);
+    let before = app.places.clone();
     app.on_msg(screen("reel"));
-    let t = app.transition.as_ref().expect("a soft hand-over");
-    assert_eq!(t.length, MORPH);
-    assert!(app.morph.is_some(), "while the activities move");
+    assert!(
+        app.transition.is_none(),
+        "the whole screen never fades or blurs"
+    );
+    let m = app.morph.as_ref().expect("the activities move");
+    let (_, from, _) = m.moves.iter().find(|(i, _, _)| i.id == "reel").unwrap();
+    if let Some((_, was)) = before.iter().find(|(i, _)| i.id == "reel") {
+        assert_eq!(from, was, "the reel grows from where it was");
+    }
 }
