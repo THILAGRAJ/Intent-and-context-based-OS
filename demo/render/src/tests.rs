@@ -497,16 +497,22 @@ fn what_the_stage_features_joins_it() {
     assert!(touches, "right next to the leader");
     let first = placed.iter().position(|(i, _)| i == "reel").unwrap();
     assert_eq!(first, 1, "first after the leader");
-    let mut cv = Canvas::new(360, 760);
-    let hits = draw(&mut cv, "phone", &s, "");
-    assert!(
-        hits.iter().any(|h| h.input == "act:reel:Buy"),
-        "{:?} {:?}",
-        scene::words_in(&r("reel"), &s.rest[1]),
-        hits.iter()
-            .filter(|h| h.input.contains("reel"))
-            .collect::<Vec<_>>()
-    );
+    // Its answer is there to press on a tall phone and on a shorter one.
+    for h in [760, 716] {
+        let mut cv = Canvas::new(360, h);
+        let hits = draw(&mut cv, "phone", &s, "");
+        assert!(
+            hits.iter().any(|h| h.input == "act:reel:Buy"),
+            "at {h}: {:?} {:?}",
+            scene::layout(&s, 360, h)
+                .iter()
+                .find(|p| p.0 == "reel")
+                .map(|p| scene::words_in(&p.1, &s.rest[1])),
+            hits.iter()
+                .filter(|h| h.input.contains("reel"))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
