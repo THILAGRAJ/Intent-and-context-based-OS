@@ -31,7 +31,7 @@ const RIPPLE: Duration = Duration::from_millis(500);
 /// Items further back moving or arriving: a short cross-fade, no blur.
 const SETTLE: Duration = Duration::from_millis(240);
 /// How long activities take to grow, shrink and move to their new places (phones).
-const MORPH: Duration = Duration::from_millis(700);
+const MORPH: Duration = Duration::from_millis(1200);
 
 /// Activities moving between layouts: each from where it was to where it goes. One that
 /// is leaving shrinks to nothing; one arriving grows from nothing.
@@ -331,7 +331,12 @@ impl App {
                 let t = (now - m.start).as_secs_f32() / MORPH.as_secs_f32();
                 // Eased out: a move already under way when the next moment arrives carries
                 // on from where it is at the speed it has, so steady growth looks steady.
-                let ease = 1.0 - (1.0 - t).powi(3);
+                // Ease in and out: a change starts gently, moves, and settles softly.
+                let ease = if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                };
                 let w = self.frame.w / self.scale;
                 m.moves
                     .iter()
@@ -446,7 +451,7 @@ impl App {
         let mut ui = Ui::new(&mut self.frame, self.scale);
         ui.images = Some(&self.images);
         ui.effects = self.effects;
-        self.hits = paint(&mut ui, &refs, Some(&stage), hidden, &self.typed);
+        self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &self.typed);
     }
 
     /// Countdowns tick on the device every second; the hub only corrects them.

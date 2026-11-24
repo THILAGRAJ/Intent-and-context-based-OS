@@ -225,14 +225,13 @@ fn phone_paints_one_scene_led_by_the_stage() {
                 .unwrap_or_else(|| panic!("{input} at scale {scale}"))
                 .clone()
         };
-        // What is on its way is a glance at the top, the stage takes the most space under
-        // it, and the others are passages below.
+        // The leader takes the most room at the top; the others take what it leaves.
         let area = |id: &str| {
             let h = at(&format!("touch:{id}"));
             h.w * h.h
         };
         assert!(area("shoe") > area("ride") && area("ride") > area("arun"));
-        assert!(at("touch:ride").y < at("touch:shoe").y);
+        assert!(at("touch:shoe").y <= at("touch:ride").y);
         assert!(at("touch:shoe").y < at("touch:arun").y);
         // Each keeps its actions where it sits, and Ask is always there.
         at("act:ride:Share trip");
@@ -260,16 +259,25 @@ fn activities_without_a_share_stay_hidden() {
     assert!(hits.iter().any(|h| h.input == "touch:ride"));
 }
 
+/// The places shown activities take, other than the leader and background audio.
+fn others(s: &Screen, w: i32, h: i32) -> Vec<scene::Rect> {
+    let lead = scene::stage(s).id.clone();
+    scene::layout(s, w, h)
+        .into_iter()
+        .filter(|(id, r)| *id != lead && r.h > 40)
+        .map(|(_, r)| r)
+        .collect()
+}
+
 #[test]
-fn the_scene_is_composed_like_the_sample_designs() {
+fn the_leader_leads_and_the_others_take_what_it_leaves() {
     let placed = scene::layout(&shaped(), 360, 760);
     let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(placed[0].0, "shoe", "the stage comes first");
-    // The ride on its way is a glance across the top, the stage under it with the most
-    // space, then the others in the hub's order, and background audio by the orb.
-    assert!(r("ride").y < r("shoe").y && r("ride").h < r("shoe").h);
-    assert!(r("shoe").y + r("shoe").h <= r("reel").y);
-    assert!(r("reel").y < r("arun").y);
+    assert_eq!(placed[0].0, "shoe", "the leader comes first");
+    let area = |id: &str| r(id).w * r(id).h;
+    for id in ["ride", "reel", "arun"] {
+        assert!(area("shoe") > 2 * area(id), "{id}");
+    }
     assert!(r("music").y > 680 && r("music").h < 40);
     for (i, a) in &placed {
         assert!(
@@ -285,43 +293,45 @@ fn the_scene_is_composed_like_the_sample_designs() {
 }
 
 #[test]
-fn a_rising_activity_grows_in_place() {
-    // The reel rises a level: it grows where it is, the ones under it give way, and
-    // nothing above it moves.
-    let s = shaped();
-    let mut grown = shaped();
-    grown.rest[1].role = Role::Large as u8;
-    let (a, b) = (scene::layout(&s, 360, 760), scene::layout(&grown, 360, 760));
-    let ids = |v: &[(String, scene::Rect)]| v.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(&a), ids(&b), "nobody changes place");
-    let r = |v: &[(String, scene::Rect)], id: &str| v.iter().find(|p| p.0 == id).unwrap().1;
-    assert!(r(&b, "reel").h > r(&a, "reel").h, "the reel grows");
-    assert_eq!(r(&a, "ride"), r(&b, "ride"));
-    assert!(r(&b, "arun").y >= r(&a, "arun").y);
+fn activities_never_stack_in_a_column() {
+    // Whatever the situation, two or more activities around the leader never line up one
+    // under another at the same place and width, as a list would.
+    let mut cases = vec![];
+    for n in 2..=4 {
+        let mut s = shaped();
+        s.rest.retain(|i| i.id != "music");
+        s.rest.truncate(n);
+        cases.push(s.clone());
+        for form in ["agenda", "trip", "media"] {
+            let mut t = s.clone();
+            t.leader.form = form.into();
+            cases.push(t);
+        }
+        let mut grown = s.clone();
+        grown.leader.share = 70;
+        cases.push(grown);
+    }
+    for s in &cases {
+        let o = others(s, 360, 760);
+        if o.len() < 2 {
+            continue;
+        }
+        let column = o.iter().all(|r| r.x == o[0].x && r.w == o[0].w);
+        assert!(!column, "a column for {} with {o:?}", s.leader.form);
+    }
 }
 
 #[test]
-fn two_things_on_their_way_share_the_top() {
-    // An order on a clock and a ride sit side by side, the ride's minutes at the right,
-    // as the sample designs put "Shoes in your bag" beside "8 min".
-    let mut s = shaped();
-    let shoe = s.leader.clone();
-    s.leader = s.rest.remove(2);
-    s.leader.role = Role::Lead as u8;
-    s.leader.share = 40;
-    s.rest.push(Item {
-        role: Role::Small as u8,
-        share: 10,
-        deadline_in: Some(300),
-        ..shoe
-    });
-    let places = scene::layout(&s, 360, 760);
-    let r = |id: &str| places.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(r("ride").y, r("shoe").y, "side by side");
-    assert!(r("shoe").x < r("ride").x, "the ride on the right");
-    let mut cv = Canvas::new(360, 760);
-    let hits = draw(&mut cv, "phone", &s, "");
-    assert!(hits.iter().any(|h| h.input == "act:shoe:Buy"));
+fn a_rising_activity_grows_in_place() {
+    // The reel matters more: it takes more room, and the leader stays the leader.
+    let s = shaped();
+    let mut grown = shaped();
+    grown.rest[1].share = 22;
+    let (a, b) = (scene::layout(&s, 360, 760), scene::layout(&grown, 360, 760));
+    let r = |v: &[(String, scene::Rect)], id: &str| v.iter().find(|p| p.0 == id).unwrap().1;
+    let area = |r: scene::Rect| r.w * r.h;
+    assert!(area(r(&b, "reel")) > area(r(&a, "reel")), "the reel grows");
+    assert_eq!(a[0].0, b[0].0);
 }
 
 #[test]
@@ -334,11 +344,11 @@ fn what_the_stage_features_joins_it() {
     s.rest[1].actions = vec!["Buy".into()];
     let placed = scene::layout(&s, 360, 760);
     let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(
-        r("reel").y,
-        r("reel2").y + r("reel2").h,
-        "right under the stage"
-    );
+    let (a, b) = (r("reel"), r("reel2"));
+    let touches = a.x == b.x + b.w || a.y == b.y + b.h;
+    assert!(touches, "right next to the leader: {a:?} {b:?}");
+    let first = placed.iter().position(|(i, _)| i == "reel").unwrap();
+    assert_eq!(first, 1, "first after the leader");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
     assert!(hits.iter().any(|h| h.input == "act:reel:Buy"));
@@ -362,6 +372,18 @@ fn pictures_decode_and_draw() {
     let mut big = q.clone();
     big[4..8].copy_from_slice(&100_000u32.to_be_bytes());
     assert!(image::decode(&big).is_none());
+}
+
+#[test]
+fn frames_compress_and_come_back_exactly() {
+    let s = shaped();
+    let mut cv = Canvas::new(360, 760);
+    draw(&mut cv, "phone", &s, "");
+    let q = image::encode(360, 760, &cv.px);
+    assert!(q.len() * 3 < cv.px.len() * 4, "{} bytes", q.len());
+    let back = image::decode(&q).unwrap();
+    let rgb: Vec<u32> = back.px.iter().map(|p| p & 0xffffff).collect();
+    assert_eq!(rgb, cv.px);
 }
 
 #[test]
@@ -415,7 +437,7 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
         .find(|(id, _)| id == "confirm")
         .expect("shown")
         .1;
-    assert!(r.w >= 150 && r.h >= 70, "room for its words: {r:?}");
+    assert!(r.w >= 110 && r.h >= 70, "room for its words: {r:?}");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
     for a in ["act:confirm:Confirm", "act:confirm:Cancel"] {
@@ -430,7 +452,7 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
     }
     let lit = (r.y..r.y + r.h)
         .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
-        .filter(|&(x, y)| cv.get(x, y) > 0xb0b0b0)
+        .filter(|&(x, y)| cv.get(x, y) > 0x909090)
         .count();
     assert!(lit > 150, "its title and facts are drawn");
 }

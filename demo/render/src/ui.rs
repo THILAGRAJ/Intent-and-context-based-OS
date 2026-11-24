@@ -18,9 +18,17 @@ pub struct Ui<'a> {
     /// Whether to draw costly effects (glow, blur). A slow device turns them off and
     /// keeps the same layout, pictures and words.
     pub effects: bool,
+    /// How much in focus what is drawn now is, from 0 to 255: activities out of focus
+    /// are drawn fainter, so the one in focus is plainly the brightest.
+    pub focus: u32,
 }
 
 impl<'a> Ui<'a> {
+    /// An opacity as drawn at the current focus.
+    fn op(&self, a: u32) -> u32 {
+        a * self.focus / 255
+    }
+
     pub fn new(cv: &'a mut Canvas, s: i32) -> Self {
         let s = s.max(1);
         let (w, h) = (cv.w / s, cv.h / s);
@@ -31,6 +39,7 @@ impl<'a> Ui<'a> {
             h,
             images: None,
             effects: true,
+            focus: 255,
         }
     }
 
@@ -43,6 +52,7 @@ impl<'a> Ui<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn picture(&mut self, img: &crate::image::Image, x: i32, y: i32, w: i32, h: i32, a: u32) {
         let s = self.s;
+        let a = self.op(a);
         self.cv.image(img, x * s, y * s, w * s, h * s, a);
     }
 
@@ -70,12 +80,14 @@ impl<'a> Ui<'a> {
     /// Draw text with its top at (x, y); returns the logical width drawn.
     pub fn text(&mut self, size: Size, x: i32, y: i32, t: &str, c: u32, a: u32) -> i32 {
         let s = self.s;
+        let a = self.op(a);
         self.face(size).draw(self.cv, x * s, y * s, t, c, a) / s
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn round(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, a: u32) {
         let s = self.s;
+        let a = self.op(a);
         self.cv.round_rect(x * s, y * s, w * s, h * s, r * s, c, a);
     }
 
@@ -84,18 +96,21 @@ impl<'a> Ui<'a> {
             return;
         }
         let s = self.s as f32;
+        let a = self.op(a);
         self.cv.glow(x * s, y * s, r * s, c, a);
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&mut self, x: f32, y: f32, r: f32, thick: f32, a0: f32, sweep: f32, c: u32, a: u32) {
         let s = self.s as f32;
+        let a = self.op(a);
         self.cv.arc(x * s, y * s, r * s, thick * s, a0, sweep, c, a);
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: u32, a: u32) {
         let s = self.s as f32;
+        let a = self.op(a);
         self.cv
             .line(x0 * s, y0 * s, x1 * s, y1 * s, thick * s, c, a);
     }
@@ -109,6 +124,7 @@ impl<'a> Ui<'a> {
 
     pub fn triangle(&mut self, p: [(f32, f32); 3], c: u32, a: u32) {
         let s = self.s as f32;
+        let a = self.op(a);
         self.cv.triangle(p.map(|(x, y)| (x * s, y * s)), c, a);
     }
 }

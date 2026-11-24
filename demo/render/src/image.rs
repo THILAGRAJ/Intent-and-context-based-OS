@@ -78,6 +78,54 @@ pub fn decode(b: &[u8]) -> Option<Image> {
     Some(Image { w, h, px })
 }
 
+/// Encode opaque 0xRRGGBB pixels as a QOI picture: lossless, and several times smaller
+/// than raw pixels for Fabric's scenes, whose glows and gradients change gently.
+pub fn encode(w: u32, h: u32, px: &[u32]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(px.len() + 22);
+    b.extend_from_slice(b"qoif");
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[3, 0]);
+    let mut index = [[0u8; 4]; 64];
+    let mut prev = [0u8, 0, 0, 255];
+    let mut run = 0u8;
+    for (k, &v) in px.iter().enumerate() {
+        let p = [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255];
+        if p == prev {
+            run += 1;
+            if run == 62 || k + 1 == px.len() {
+                b.push(0xc0 | (run - 1));
+                run = 0;
+            }
+            continue;
+        }
+        if run > 0 {
+            b.push(0xc0 | (run - 1));
+            run = 0;
+        }
+        let at = (p[0] as usize * 3 + p[1] as usize * 5 + p[2] as usize * 7 + 255 * 11) % 64;
+        if index[at] == p {
+            b.push(at as u8);
+        } else {
+            index[at] = p;
+            let d = |i: usize| p[i].wrapping_sub(prev[i]) as i8;
+            let (dr, dg, db) = (d(0), d(1), d(2));
+            let (rg, bg) = (dr.wrapping_sub(dg), db.wrapping_sub(dg));
+            if (-2..2).contains(&dr) && (-2..2).contains(&dg) && (-2..2).contains(&db) {
+                b.push(0x40 | ((dr + 2) as u8) << 4 | ((dg + 2) as u8) << 2 | (db + 2) as u8);
+            } else if (-32..32).contains(&dg) && (-8..8).contains(&rg) && (-8..8).contains(&bg) {
+                b.push(0x80 | (dg + 32) as u8);
+                b.push(((rg + 8) as u8) << 4 | (bg + 8) as u8);
+            } else {
+                b.extend_from_slice(&[0xfe, p[0], p[1], p[2]]);
+            }
+        }
+        prev = p;
+    }
+    b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+    b
+}
+
 fn argb(p: [u8; 4]) -> u32 {
     (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32
 }
