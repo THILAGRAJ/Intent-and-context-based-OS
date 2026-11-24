@@ -7,6 +7,15 @@ use crate::font::{Face, Size, face_at};
 /// Pictures a device has received, by name.
 pub type Images = std::collections::HashMap<String, crate::image::Image>;
 
+/// Which part of an activity is being drawn: everything, only what sits behind its words
+/// (pictures, light, decoration), or only its words and buttons.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layer {
+    All,
+    Back,
+    Words,
+}
+
 pub struct Ui<'a> {
     pub cv: &'a mut Canvas,
     pub s: i32,
@@ -21,10 +30,29 @@ pub struct Ui<'a> {
     /// How much in focus what is drawn now is, from 0 to 255: activities out of focus
     /// are drawn fainter, so the one in focus is plainly the brightest.
     pub focus: u32,
+    /// The part being drawn now.
+    pub layer: Layer,
 }
 
 impl<'a> Ui<'a> {
     /// An opacity as drawn at the current focus.
+    /// Whether a mark is drawn in the current layer; `words` for text and buttons.
+    fn shows(&self, words: bool) -> bool {
+        match self.layer {
+            Layer::All => true,
+            Layer::Back => !words,
+            Layer::Words => words,
+        }
+    }
+
+    /// A thin bar in device pixels, part of the decoration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bar(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, a: u32) {
+        if self.shows(false) {
+            self.cv.round_rect(x, y, w, h, r, c, a);
+        }
+    }
+
     fn op(&self, a: u32) -> u32 {
         a * self.focus / 255
     }
@@ -40,6 +68,7 @@ impl<'a> Ui<'a> {
             images: None,
             effects: true,
             focus: 255,
+            layer: Layer::All,
         }
     }
 
@@ -51,6 +80,9 @@ impl<'a> Ui<'a> {
     /// Draw a picture into a logical rectangle.
     #[allow(clippy::too_many_arguments)]
     pub fn picture(&mut self, img: &crate::image::Image, x: i32, y: i32, w: i32, h: i32, a: u32) {
+        if !self.shows(false) {
+            return;
+        }
         let s = self.s;
         let a = self.op(a);
         self.cv.image(img, x * s, y * s, w * s, h * s, a);
@@ -79,6 +111,9 @@ impl<'a> Ui<'a> {
 
     /// Draw text with its top at (x, y); returns the logical width drawn.
     pub fn text(&mut self, size: Size, x: i32, y: i32, t: &str, c: u32, a: u32) -> i32 {
+        if !self.shows(true) {
+            return self.width(size, t);
+        }
         let s = self.s;
         let a = self.op(a);
         self.face(size).draw(self.cv, x * s, y * s, t, c, a) / s
@@ -86,12 +121,18 @@ impl<'a> Ui<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn round(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, a: u32) {
+        if !self.shows(true) {
+            return;
+        }
         let s = self.s;
         let a = self.op(a);
         self.cv.round_rect(x * s, y * s, w * s, h * s, r * s, c, a);
     }
 
     pub fn glow(&mut self, x: f32, y: f32, r: f32, c: u32, a: u32) {
+        if !self.shows(false) {
+            return;
+        }
         if !self.effects {
             return;
         }
@@ -106,6 +147,9 @@ impl<'a> Ui<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&mut self, x: f32, y: f32, r: f32, thick: f32, a0: f32, sweep: f32, c: u32, a: u32) {
+        if !self.shows(false) {
+            return;
+        }
         let s = self.s as f32;
         let a = self.op(a);
         self.cv.arc(x * s, y * s, r * s, thick * s, a0, sweep, c, a);
@@ -113,6 +157,9 @@ impl<'a> Ui<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: u32, a: u32) {
+        if !self.shows(false) {
+            return;
+        }
         let s = self.s as f32;
         let a = self.op(a);
         self.cv
@@ -127,6 +174,9 @@ impl<'a> Ui<'a> {
     }
 
     pub fn triangle(&mut self, p: [(f32, f32); 3], c: u32, a: u32) {
+        if !self.shows(false) {
+            return;
+        }
         let s = self.s as f32;
         let a = self.op(a);
         self.cv.triangle(p.map(|(x, y)| (x * s, y * s)), c, a);

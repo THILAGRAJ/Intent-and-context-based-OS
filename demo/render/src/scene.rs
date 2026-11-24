@@ -18,7 +18,7 @@
 //! same scene with less glow.
 
 use crate::font::Size;
-use crate::ui::Ui;
+use crate::ui::{Layer, Ui};
 use crate::{AMBER, ASK, DIM, FG, Hit, countdown};
 use fabric_link::{Item, Role, Screen};
 use std::f32::consts::TAU;
@@ -442,31 +442,19 @@ pub fn paint(
         ui.cv.clip = Some((r.x * k, r.y * k, r.w * k, r.h * k));
         hits.insert(0, touch(item, *r));
         ui.focus = 200 + (55.0 * front) as u32;
-        match level {
-            Role::Lead => {
-                // What is in focus says which app it is and why it is in focus now.
-                let mut head = kicker(item);
-                if explains(item, why) {
-                    head = format!("{head} · {why}");
-                }
-                app_line_text(ui, item, SIDE, r.y + 6, r.w - 2 * SIDE, &head);
-                let words = Rect {
-                    y: r.y + 26,
-                    h: r.h - 26,
-                    ..*r
-                };
-                stage_words(ui, item, words, &mut hits)
-            }
-            _ if item.near == st && !st.is_empty() && r.w > 300 => near(ui, item, *r, &mut hits),
-            Role::Ambient => ambient(ui, item, *r),
-            _ => block(ui, item, *r, &mut hits),
-        }
-        ui.cv.clip = None;
-        ui.focus = 255;
         let soft = depth_blur(front, k);
         if ui.effects && soft > 0 && level != Role::Ambient {
+            // Behind the front: its pictures and decoration go softly out of focus, then
+            // its words and buttons are drawn on top, sharp enough to read and press.
+            ui.layer = Layer::Back;
+            draw_item(ui, item, *r, level, st, why, &mut vec![]);
             ui.cv.blur_rect(r.x * k, r.y * k, r.w * k, r.h * k, soft);
+            ui.layer = Layer::Words;
         }
+        draw_item(ui, item, *r, level, st, why, &mut hits);
+        ui.layer = Layer::All;
+        ui.cv.clip = None;
+        ui.focus = 255;
     }
     if hidden > 0 && typed.is_empty() {
         // Nothing goes missing silently: what is not shown is counted, quietly.
@@ -478,6 +466,37 @@ pub fn paint(
     }
     ask(ui, typed, &mut hits);
     hits
+}
+
+/// One activity's contents in its place, by how it takes part in the scene.
+fn draw_item(
+    ui: &mut Ui,
+    item: &Item,
+    r: Rect,
+    level: Role,
+    st: &str,
+    why: &str,
+    hits: &mut Vec<Hit>,
+) {
+    match level {
+        Role::Lead => {
+            // What is in focus says which app it is and why it is in focus now.
+            let mut head = kicker(item);
+            if explains(item, why) {
+                head = format!("{head} · {why}");
+            }
+            app_line_text(ui, item, SIDE, r.y + 6, r.w - 2 * SIDE, &head);
+            let words = Rect {
+                y: r.y + 26,
+                h: r.h - 26,
+                ..r
+            };
+            stage_words(ui, item, words, hits)
+        }
+        _ if item.near == st && !st.is_empty() && r.w > 300 => near(ui, item, r, hits),
+        Role::Ambient => ambient(ui, item, r),
+        _ => block(ui, item, r, hits),
+    }
 }
 
 /// How far forward an activity in place `r` sits: 1 for the biggest on screen, less for
@@ -768,7 +787,7 @@ fn trip_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     if let Some(img) = ui.image(&i.image) {
         ui.picture(img, x, y, 30, 30, 255);
         let first = i.lines.first().cloned().unwrap_or_default();
-        let t = ui.fit(Size::Small, &first, tw - 40);
+        let t = whole_parts(ui, Size::Small, &first, tw - 40);
         ui.text(Size::Small, x + 40, y + 7, &t, FG, 220);
         y += 38;
         y = lines(
@@ -835,9 +854,9 @@ fn media_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     }
     y += 6;
     let k = ui.s;
-    ui.cv.round_rect(x * k, y * k, w * k, 2 * k, k, FG, 60);
+    ui.bar(x * k, y * k, w * k, 2 * k, k, FG, 60);
     let played = progress(i).unwrap_or(0.52);
-    ui.cv.round_rect(
+    ui.bar(
         x * k,
         y * k,
         (w as f32 * played) as i32 * k,
@@ -1083,8 +1102,8 @@ fn piece_visual(ui: &mut Ui, i: &Item, piece: &str, r: Rect) {
             let k = ui.s;
             let played = progress(i).unwrap_or(0.52);
             let (bx, by, bw) = (r.x + 6, r.y + r.h - 4, r.w - 12);
-            ui.cv.round_rect(bx * k, by * k, bw * k, k, k, FG, 70);
-            ui.cv.round_rect(
+            ui.bar(bx * k, by * k, bw * k, k, k, FG, 70);
+            ui.bar(
                 bx * k,
                 by * k,
                 ((bw as f32 * played) as i32).max(1) * k,
@@ -1194,8 +1213,8 @@ fn near(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
         let by = r.y + r.h - 10;
         let bw = right - tx - 70;
         let k = ui.s;
-        ui.cv.round_rect(tx * k, by * k, bw * k, 2 * k, k, FG, 40);
-        ui.cv.round_rect(
+        ui.bar(tx * k, by * k, bw * k, 2 * k, k, FG, 40);
+        ui.bar(
             tx * k,
             by * k,
             ((bw as f32 * (1.0 - p)) as i32).max(2) * k,
@@ -1217,6 +1236,28 @@ fn near(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     }
 }
 
+/// As many whole parts of a "a · b · c" line as fit in `max`: a minor part is left out
+/// rather than a key one cut short. Only a first part too long on its own is shortened.
+fn whole_parts(ui: &Ui, size: Size, text: &str, max: i32) -> String {
+    let mut out = String::new();
+    for part in text.split(" · ") {
+        let next = if out.is_empty() {
+            part.to_string()
+        } else {
+            format!("{out} · {part}")
+        };
+        if ui.width(size, &next) > max {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        ui.fit(size, text, max)
+    } else {
+        out
+    }
+}
+
 /// Background audio: level bars and a quiet line.
 fn ambient(ui: &mut Ui, i: &Item, r: Rect) {
     let x = SIDE;
@@ -1233,7 +1274,7 @@ fn ambient(ui: &mut Ui, i: &Item, r: Rect) {
     } else {
         format!("{} · {}", i.title, i.note)
     };
-    let t = ui.fit(Size::Small, &words, r.w - 2 * SIDE - 30);
+    let t = whole_parts(ui, Size::Small, &words, r.w - SIDE - 30);
     ui.text(
         Size::Small,
         x + 28,
@@ -1483,7 +1524,7 @@ fn deadline_bar(ui: &mut Ui, i: &Item, x: i32, y: i32, w: i32) {
     ui.text(Size::Small, x + w - lw, y, &label, AMBER, 255);
     let by = y + ui.lh(Size::Small) + 3;
     let k = ui.s;
-    ui.cv.round_rect(x * k, by * k, w * k, 2 * k, k, FG, 40);
+    ui.bar(x * k, by * k, w * k, 2 * k, k, FG, 40);
     let done = ((w * k) as f32 * (1.0 - p)) as i32;
     ui.cv
         .round_rect(x * k, by * k, done.max(2 * k), 2 * k, k, AMBER, 255);

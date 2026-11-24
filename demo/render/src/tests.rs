@@ -529,3 +529,23 @@ fn a_layer_softens_only_inside_its_own_place() {
         }
     }
 }
+
+#[test]
+fn words_behind_the_front_stay_sharp_while_pictures_soften() {
+    // A back layer draws only light and pictures (to be blurred), then its words go on top
+    // exactly as a front layer would draw them.
+    let mut whole = Canvas::new(200, 60);
+    let mut split = Canvas::new(200, 60);
+    let mut all = ui::Ui::new(&mut whole, 1);
+    all.glow(30.0, 30.0, 20.0, 0xff0000, 200);
+    all.text(font::Size::Body, 4, 4, "Play", FG, 255);
+    let mut ui = ui::Ui::new(&mut split, 1);
+    ui.layer = ui::Layer::Back;
+    let w = ui.text(font::Size::Body, 4, 4, "Play", FG, 255);
+    assert!(w > 0, "words are still measured");
+    ui.glow(30.0, 30.0, 20.0, 0xff0000, 200);
+    ui.layer = ui::Layer::Words;
+    ui.glow(30.0, 30.0, 20.0, 0x00ff00, 200);
+    ui.text(font::Size::Body, 4, 4, "Play", FG, 255);
+    assert_eq!(whole, split);
+}
