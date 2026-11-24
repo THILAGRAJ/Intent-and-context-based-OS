@@ -5,6 +5,7 @@ pub mod canvas;
 pub mod font;
 pub mod image;
 pub mod scene;
+pub mod shape;
 pub mod ui;
 
 use canvas::Canvas;

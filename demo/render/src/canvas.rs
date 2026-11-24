@@ -8,6 +8,28 @@ pub struct Canvas {
     pub px: Vec<u32>,
     /// Drawing only lands inside this rectangle (x, y, w, h), when set.
     pub clip: Option<(i32, i32, i32, i32)>,
+    /// Drawing only lands inside this shape, when set.
+    pub mask: Option<Mask>,
+}
+
+/// A shape to draw inside: on each logical row from `y`, the columns `.0..`.1`, drawn
+/// at `k` device pixels per logical pixel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mask {
+    pub k: i32,
+    pub y: i32,
+    pub rows: Vec<(i32, i32)>,
+}
+
+impl Mask {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        let r = y.div_euclid(self.k) - self.y;
+        r >= 0
+            && self
+                .rows
+                .get(r as usize)
+                .is_some_and(|(a, b)| x >= a * self.k && x < b * self.k)
+    }
 }
 
 pub fn rgb(c: u32) -> (u32, u32, u32) {
@@ -29,6 +51,7 @@ impl Canvas {
             h,
             px: vec![0; (w.max(0) * h.max(0)) as usize],
             clip: None,
+            mask: None,
         }
     }
 
@@ -43,6 +66,9 @@ impl Canvas {
         if let Some((cx, cy, cw, ch)) = self.clip
             && (x < cx || y < cy || x >= cx + cw || y >= cy + ch)
         {
+            return;
+        }
+        if self.mask.as_ref().is_some_and(|m| !m.contains(x, y)) {
             return;
         }
         let i = (y * self.w + x) as usize;
@@ -200,26 +226,32 @@ impl Canvas {
 
     /// Box blur, run three times for a near-Gaussian look. Cost does not grow with radius.
     pub fn blur(&mut self, radius: i32) {
-        if radius <= 0 {
+        self.blur_rect(0, 0, self.w, self.h, radius);
+    }
+
+    /// The same blur kept inside one rectangle: what is outside it is untouched, and the
+    /// rectangle's own edge pixels stand in for what lies beyond it.
+    pub fn blur_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if radius <= 0 || x1 - x0 < 2 || y1 - y0 < 2 {
             return;
         }
+        let area = (x0, y0, x1 - x0, y1 - y0);
         for _ in 0..3 {
-            self.blur_pass(radius, true);
-            self.blur_pass(radius, false);
+            self.blur_pass(area, radius, true);
+            self.blur_pass(area, radius, false);
         }
     }
 
-    fn blur_pass(&mut self, r: i32, horizontal: bool) {
-        let (outer, inner) = if horizontal {
-            (self.h, self.w)
-        } else {
-            (self.w, self.h)
-        };
+    fn blur_pass(&mut self, (x, y, w, h): (i32, i32, i32, i32), r: i32, horizontal: bool) {
+        let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+        let stride = self.w;
         let at = |o: i32, i: i32| {
             if horizontal {
-                (o * self.w + i) as usize
+                ((y + o) * stride + x + i) as usize
             } else {
-                (i * self.w + o) as usize
+                ((y + i) * stride + x + o) as usize
             }
         };
         let mut line = vec![(0u32, 0u32, 0u32); inner as usize];
@@ -242,6 +274,46 @@ impl Canvas {
                     sum.1 + add.1 - sub.1,
                     sum.2 + add.2 - sub.2,
                 );
+            }
+        }
+    }
+
+    /// The same blur, kept to `mask`: pixels outside it are left as they were.
+    pub fn blur_mask(&mut self, mask: &Mask, radius: i32) {
+        let k = mask.k;
+        let filled: Vec<(usize, &(i32, i32))> = mask
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (a, b))| b > a)
+            .collect();
+        let (Some(first), Some(last)) = (filled.first(), filled.last()) else {
+            return;
+        };
+        let x0 = filled.iter().map(|(_, s)| s.0).min().unwrap_or(0) * k;
+        let x1 = filled.iter().map(|(_, s)| s.1).max().unwrap_or(0) * k;
+        let (y0, y1) = (
+            (mask.y + first.0 as i32) * k,
+            (mask.y + last.0 as i32 + 1) * k,
+        );
+        let (bx0, by0) = (x0.max(0), y0.max(0));
+        let (bx1, by1) = (x1.min(self.w), y1.min(self.h));
+        if bx1 <= bx0 || by1 <= by0 {
+            return;
+        }
+        let bw = (bx1 - bx0) as usize;
+        let mut before = Vec::with_capacity(bw * (by1 - by0) as usize);
+        for y in by0..by1 {
+            let i = (y * self.w + bx0) as usize;
+            before.extend_from_slice(&self.px[i..i + bw]);
+        }
+        self.blur_rect(x0, y0, x1 - x0, y1 - y0, radius);
+        for y in by0..by1 {
+            for x in bx0..bx1 {
+                if !mask.contains(x, y) {
+                    let b = (y - by0) as usize * bw + (x - bx0) as usize;
+                    self.px[(y * self.w + x) as usize] = before[b];
+                }
             }
         }
     }

@@ -21,9 +21,30 @@ async function frames() {
       seq = +r.headers.get("X-Seq");
       const w = +r.headers.get("X-W"), h = +r.headers.get("X-H");
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-      g.putImageData(new ImageData(new Uint8ClampedArray(await r.arrayBuffer()), w, h), 0, 0);
+      g.putImageData(new ImageData(qoi(new Uint8Array(await r.arrayBuffer()), w * h), w, h), 0, 0);
     } catch (e) { await new Promise(ok => setTimeout(ok, 1000)); }
   }
+}
+// Frames come compressed as QOI (qoiformat.org): unpack to the browser's RGBA pixels.
+function qoi(b, n) {
+  const out = new Uint8ClampedArray(n * 4), ix = new Uint8Array(256);
+  let r = 0, g = 0, bl = 0, a = 255, i = 14, o = 0, run = 0;
+  while (o < out.length) {
+    if (run > 0) run--;
+    else {
+      const op = b[i++];
+      if (op === 0xfe) { r = b[i++]; g = b[i++]; bl = b[i++]; }
+      else if (op === 0xff) { r = b[i++]; g = b[i++]; bl = b[i++]; a = b[i++]; }
+      else if ((op >> 6) === 0) { const k = op * 4; r = ix[k]; g = ix[k + 1]; bl = ix[k + 2]; a = ix[k + 3]; }
+      else if ((op >> 6) === 1) { r = (r + ((op >> 4) & 3) - 2) & 255; g = (g + ((op >> 2) & 3) - 2) & 255; bl = (bl + (op & 3) - 2) & 255; }
+      else if ((op >> 6) === 2) { const dg = (op & 63) - 32, b2 = b[i++]; r = (r + dg + (b2 >> 4) - 8) & 255; g = (g + dg) & 255; bl = (bl + dg + (b2 & 15) - 8) & 255; }
+      else run = op & 63;
+      const k = ((r * 3 + g * 5 + bl * 7 + a * 11) % 64) * 4;
+      ix[k] = r; ix[k + 1] = g; ix[k + 2] = bl; ix[k + 3] = a;
+    }
+    out[o++] = r; out[o++] = g; out[o++] = bl; out[o++] = a;
+  }
+  return out;
 }
 // A tap or key the device did not take is said on screen, never lost silently.
 function send(url) {

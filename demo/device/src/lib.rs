@@ -14,7 +14,8 @@ pub mod sim;
 pub use display::{Display, Fit, Native};
 use fabric_link::{Item, Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
-use fabric_render::scene::{Rect, layout, paint};
+use fabric_render::scene::{layout, paint};
+use fabric_render::shape::Shape;
 use fabric_render::ui::Images;
 use fabric_render::ui::Ui;
 use fabric_render::{ASK, Hit, draw_at, logical_size, prompt_at};
@@ -31,12 +32,12 @@ const RIPPLE: Duration = Duration::from_millis(500);
 /// Items further back moving or arriving: a short cross-fade, no blur.
 const SETTLE: Duration = Duration::from_millis(240);
 /// How long activities take to grow, shrink and move to their new places (phones).
-const MORPH: Duration = Duration::from_millis(700);
+const MORPH: Duration = Duration::from_millis(1200);
 
 /// Activities moving between layouts: each from where it was to where it goes. One that
 /// is leaving shrinks to nothing; one arriving grows from nothing.
 struct Morph {
-    moves: Vec<(Item, Rect, Rect)>,
+    moves: Vec<(Item, Shape, Shape)>,
     start: Instant,
 }
 
@@ -134,7 +135,7 @@ pub struct App {
     /// The device's own setup prompt, shown while it has no screen from a hub.
     prompt: Vec<String>,
     /// Phones: where each shown activity is now, and the move under way, if any.
-    places: Vec<(Item, Rect)>,
+    places: Vec<(Item, Shape)>,
     morph: Option<Morph>,
     /// Pictures received from the hub, by name.
     images: Images,
@@ -296,27 +297,26 @@ impl App {
     fn rearrange(&mut self, s: &Screen, now: Instant) {
         let (w, h) = (self.frame.w / self.scale, self.frame.h / self.scale);
         let all: Vec<&Item> = std::iter::once(&s.leader).chain(&s.rest).collect();
-        let to: Vec<(Item, Rect)> = layout(s, w, h)
+        let to: Vec<(Item, Shape)> = layout(s, w, h)
             .into_iter()
             .filter_map(|(id, r)| all.iter().find(|i| i.id == id).map(|i| ((*i).clone(), r)))
             .collect();
         let now_at = self.current_places(now);
-        // A newcomer slides in from the side of the screen nearest its place; one that
-        // leaves slides out the same way.
-        let off = |r: &Rect| r.offscreen(w);
-        let mut moves: Vec<(Item, Rect, Rect)> = to
+        // A newcomer grows out of its own spot; one that leaves shrinks into its own.
+        let mut moves: Vec<(Item, Shape, Shape)> = to
             .iter()
             .map(|(i, r)| {
                 let from = now_at
                     .iter()
                     .find(|(o, _)| o.id == i.id)
-                    .map_or(off(r), |(_, f)| *f);
-                (i.clone(), from, *r)
+                    .map_or_else(|| r.seed(), |(_, f)| f.clone());
+                (i.clone(), from, r.clone())
             })
             .collect();
         for (o, f) in now_at {
             if !to.iter().any(|(i, _)| i.id == o.id) {
-                moves.push((o, f, off(&f)));
+                let gone = f.seed();
+                moves.push((o, f, gone));
             }
         }
         let changed = moves.iter().any(|(_, a, b)| a != b);
@@ -325,18 +325,22 @@ impl App {
     }
 
     /// Where each activity is at `now`, part way through a move or settled.
-    fn current_places(&self, now: Instant) -> Vec<(Item, Rect)> {
+    fn current_places(&self, now: Instant) -> Vec<(Item, Shape)> {
         match &self.morph {
             Some(m) if now - m.start < MORPH => {
                 let t = (now - m.start).as_secs_f32() / MORPH.as_secs_f32();
                 // Eased out: a move already under way when the next moment arrives carries
                 // on from where it is at the speed it has, so steady growth looks steady.
-                let ease = 1.0 - (1.0 - t).powi(3);
-                let w = self.frame.w / self.scale;
+                // Ease in and out: a change starts gently, moves, and settles softly.
+                let ease = if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                };
                 m.moves
                     .iter()
                     .map(|(i, a, b)| (i.clone(), a.lerp(b, ease)))
-                    .filter(|(_, r)| r.h > 0 && r.x < w && r.x + r.w > 0)
+                    .filter(|(_, r)| !r.is_empty())
                     .collect()
             }
             _ => self.places.clone(),
@@ -431,7 +435,7 @@ impl App {
     /// Phones: draw every activity where it is at `now`, counting down from `s`.
     fn draw_places(&mut self, s: &Screen, now: Instant) {
         let secs = self.drawn_secs;
-        let placed: Vec<(Item, Rect)> = self
+        let placed: Vec<(Item, Shape)> = self
             .current_places(now)
             .into_iter()
             .map(|(i, r)| {
@@ -440,13 +444,13 @@ impl App {
                 (i, r)
             })
             .collect();
-        let refs: Vec<(&Item, Rect)> = placed.iter().map(|(i, r)| (i, *r)).collect();
+        let refs: Vec<(&Item, Shape)> = placed.iter().map(|(i, r)| (i, r.clone())).collect();
         let hidden = (1 + s.rest.len()).saturating_sub(self.places.len()) + s.held as usize;
         let stage = fabric_render::scene::stage(s).clone();
         let mut ui = Ui::new(&mut self.frame, self.scale);
         ui.images = Some(&self.images);
         ui.effects = self.effects;
-        self.hits = paint(&mut ui, &refs, Some(&stage), hidden, &self.typed);
+        self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &self.typed);
     }
 
     /// Countdowns tick on the device every second; the hub only corrects them.

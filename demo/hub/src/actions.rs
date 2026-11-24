@@ -83,9 +83,11 @@ fn why(effect: Effect) -> &'static str {
     }
 }
 
-/// Whether an action's result can be taken back. A sent message or a share cannot.
+/// Whether an action's result can be taken back, and so offers Undo. Only spending and
+/// deleting can. Reading, playing or opening changes nothing; a sent message or a share
+/// cannot be taken back; and what Fabric cannot tell was asked about first.
 pub fn undoable(effect: Effect) -> bool {
-    !matches!(effect, Effect::Send | Effect::Share)
+    matches!(effect, Effect::Money | Effect::Delete)
 }
 
 /// Handle `act:<task>:<action>` from the device `from`. Returns false if the input
@@ -237,7 +239,8 @@ fn undo(m: &mut Moment, task: &str, now: u64) -> bool {
     true
 }
 
-/// Time passing: an unanswered question goes away; undo stops being offered.
+/// Time passing: an unanswered question goes away; undo stops being offered; an offer
+/// that closed says so and steps aside.
 pub fn expire(m: &mut Moment, now: u64) {
     if m.pending.as_ref().is_some_and(|p| now > p.until) {
         m.pending = None;
@@ -249,6 +252,18 @@ pub fn expire(m: &mut Moment, now: u64) {
             && let Some(t) = m.tasks.iter_mut().find(|t| t.id == e.task)
         {
             t.actions.retain(|a| *a != UNDO);
+        }
+    }
+    // An offer's deadline is when it closes: past it, nothing it offered can be taken, so
+    // it says so and steps aside. Other deadlines (a ride's arrival, a meeting's start)
+    // pass without ending anything.
+    for t in &mut m.tasks {
+        if t.form == "product" && t.done_at.is_none() && t.deadline.is_some_and(|d| now >= d) {
+            t.deadline = None;
+            t.actions.clear();
+            t.lines.insert(0, "Ordering closed".into());
+            t.importance = t.importance.min(1);
+            t.done_at = Some(now);
         }
     }
     // Once it can no longer be undone, a finished activity is gone for good.

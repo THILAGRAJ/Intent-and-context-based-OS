@@ -310,6 +310,10 @@ mod actions {
         m.tasks.iter().find(|t| t.id == id)
     }
 
+    fn task_mut<'a>(m: &'a mut Moment, id: &str) -> &'a mut crate::moment::Task {
+        m.tasks.iter_mut().find(|t| t.id == id).unwrap()
+    }
+
     #[test]
     fn only_actions_with_no_effect_run_without_asking() {
         for e in [
@@ -376,20 +380,37 @@ mod actions {
     }
 
     #[test]
-    fn actions_without_effect_run_at_once_and_undo_restores() {
+    fn a_closed_offer_is_no_longer_offered_but_other_deadlines_pass() {
+        let (_c, mut m) = (catalog(), opening("morning", NOW));
+        let due = task(&m, "shoe").unwrap().deadline.unwrap();
+        expire(&mut m, due - 1);
+        assert_eq!(task(&m, "shoe").unwrap().actions, ["Buy"]);
+        expire(&mut m, due);
+        let shoe = task(&m, "shoe").unwrap();
+        assert!(shoe.actions.is_empty(), "no Buy after ordering closed");
+        assert!(shoe.deadline.is_none() && shoe.lines[0] == "Ordering closed");
+        // A ride past its arrival time and a meeting at its start stay, as they were.
+        let late = NOW + 10_000;
+        for id in ["ride", "standup"] {
+            task_mut(&mut m, id).deadline = Some(late - 1);
+        }
+        expire(&mut m, late);
+        for id in ["ride", "standup"] {
+            let t = task(&m, id).unwrap_or_else(|| panic!("{id} stays"));
+            assert!(!t.actions.is_empty(), "{id} keeps its actions");
+        }
+    }
+
+    #[test]
+    fn actions_without_effect_run_at_once_and_offer_no_undo() {
+        // Playing or reading changes nothing, so there is nothing to undo.
         let (c, mut m) = (catalog(), opening("cab-ride", NOW));
         assert!(act(&mut m, &c, ask("tv"), "act:reel:Play", NOW));
         assert!(task(&m, CONFIRM).is_none(), "playing needs no question");
-        assert_eq!(task(&m, "reel").unwrap().title, "Done: Play");
-        assert!(act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 10));
         let reel = task(&m, "reel").unwrap();
-        assert_eq!(reel.title, "10K pacing");
-        assert_eq!(reel.actions, ["Play"]);
-        assert!(m.timeline[0].undone);
-        assert!(
-            !act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 11),
-            "undo once"
-        );
+        assert_eq!(reel.title, "Done: Play");
+        assert!(reel.actions.is_empty(), "no Undo: {:?}", reel.actions);
+        assert!(!act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 10));
     }
 
     #[test]

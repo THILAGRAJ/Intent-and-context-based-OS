@@ -23,7 +23,7 @@ struct State {
     seq: u64,
     w: i32,
     h: i32,
-    rgba: Vec<u8>,
+    frame: Vec<u8>,
     events: VecDeque<Event>,
 }
 
@@ -62,11 +62,8 @@ impl Sim {
     pub fn present(&self, cv: &Canvas) {
         let (lock, cond) = &*self.state;
         let mut s = lock.lock().unwrap();
-        s.rgba.clear();
-        for &p in &cv.px {
-            s.rgba
-                .extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
-        }
+        // Compressed once here, so every browser fetch sends a fraction of the raw pixels.
+        s.frame = fabric_render::image::encode(cv.w as u32, cv.h as u32, &cv.px);
         s.w = cv.w;
         s.h = cv.h;
         s.seq += 1;
@@ -112,9 +109,9 @@ impl Sim {
                     return respond(&stream, "204 No Content", "text/plain", "", b"");
                 }
                 let extra = format!("X-Seq: {}\r\nX-W: {}\r\nX-H: {}\r\n", s.seq, s.w, s.h);
-                let body = s.rgba.clone();
+                let body = s.frame.clone();
                 drop(s);
-                respond(&stream, "200 OK", "application/octet-stream", &extra, &body)
+                respond(&stream, "200 OK", "image/qoi", &extra, &body)
             }
             ("POST", "/touch") => match (num("x"), num("y")) {
                 (Some(x), Some(y)) => push(Event::Touch(x, y)),

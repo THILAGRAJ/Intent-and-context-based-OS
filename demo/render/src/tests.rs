@@ -1,6 +1,7 @@
 use super::*;
 use canvas::Canvas;
 use fabric_link::{Item, Role, Screen};
+use shape::Shape;
 
 fn screen() -> Screen {
     Screen {
@@ -185,6 +186,10 @@ fn shaped() -> Screen {
     s.leader.form = "product".into();
     s.rest[0].form = "trip".into();
     s.rest[0].actions = vec!["Share trip".into(), "Call".into()];
+    // The pieces the hub gives a ride: its route among them.
+    s.rest[0].pieces = ["time", "title", "map", "facts", "actions"]
+        .map(String::from)
+        .to_vec();
     s.rest[1].form = "media".into();
     s.leader.share = 34;
     s.rest[0].share = 24;
@@ -225,15 +230,12 @@ fn phone_paints_one_scene_led_by_the_stage() {
                 .unwrap_or_else(|| panic!("{input} at scale {scale}"))
                 .clone()
         };
-        // What is on its way is a glance at the top, the stage takes the most space under
-        // it, and the others are passages below.
+        // The leader takes the most room, wherever it sits; the others take what it leaves.
         let area = |id: &str| {
             let h = at(&format!("touch:{id}"));
             h.w * h.h
         };
         assert!(area("shoe") > area("ride") && area("ride") > area("arun"));
-        assert!(at("touch:ride").y < at("touch:shoe").y);
-        assert!(at("touch:shoe").y < at("touch:arun").y);
         // Each keeps its actions where it sits, and Ask is always there.
         at("act:ride:Share trip");
         at("act:arun:Yes");
@@ -260,68 +262,220 @@ fn activities_without_a_share_stay_hidden() {
     assert!(hits.iter().any(|h| h.input == "touch:ride"));
 }
 
+/// The pieces shown activities take, other than background audio.
+fn pieces(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
+    let music: Vec<String> = std::iter::once(&s.leader)
+        .chain(&s.rest)
+        .filter(|i| i.role == Role::Ambient as u8)
+        .map(|i| i.id.clone())
+        .collect();
+    scene::layout(s, w, h)
+        .into_iter()
+        .filter(|(id, _)| !music.contains(id))
+        .collect()
+}
+
+fn share_of(s: &Screen, id: &str) -> u8 {
+    std::iter::once(&s.leader)
+        .chain(&s.rest)
+        .find(|i| i.id == id)
+        .map_or(0, |i| i.share)
+}
+
 #[test]
-fn the_scene_is_composed_like_the_sample_designs() {
-    let placed = scene::layout(&shaped(), 360, 760);
-    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(placed[0].0, "shoe", "the stage comes first");
-    // The ride on its way is a glance across the top, the stage under it with the most
-    // space, then the others in the hub's order, and background audio by the orb.
-    assert!(r("ride").y < r("shoe").y && r("ride").h < r("shoe").h);
-    assert!(r("shoe").y + r("shoe").h <= r("reel").y);
-    assert!(r("reel").y < r("arun").y);
-    assert!(r("music").y > 680 && r("music").h < 40);
-    for (i, a) in &placed {
+fn the_screen_is_shared_with_no_gaps_and_no_overlap() {
+    for s in &situations() {
+        for (w, h) in [(360, 760), (390, 780), (600, 960)] {
+            let p = pieces(s, w, h);
+            let room = (w * (h - 56 - 14)) as i64;
+            let total: i64 = p.iter().map(|(_, s)| s.area()).sum();
+            assert!(
+                (total - room).abs() * 100 < room,
+                "covers {total} of {room} for {}",
+                s.leader.form
+            );
+            for y in 0..h {
+                let mut spans: Vec<(i32, i32)> = p.iter().filter_map(|(_, s)| s.span(y)).collect();
+                spans.sort();
+                for q in spans.windows(2) {
+                    assert!(q[0].1 <= q[1].0 + 1, "pieces overlap on row {y}: {spans:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn area_follows_importance() {
+    for s in &situations() {
+        let p = pieces(s, 360, 760);
+        let lead = scene::stage(s).id.clone();
+        assert_eq!(p[0].0, lead, "the leader comes first");
+        for (id, a) in &p[1..] {
+            assert!(p[0].1.area() > a.area(), "{id} outgrows the leader");
+        }
+        // Among the others, more share means more area (the solver itself is checked
+        // for exact areas in shape.rs).
+        for (i, a) in &p[1..] {
+            for (j, b) in &p[1..] {
+                let (sa, sb) = (share_of(s, i) as f32, share_of(s, j) as f32);
+                if sa > sb * 1.2 {
+                    assert!(a.area() > b.area(), "{i} matters more than {j}");
+                }
+            }
+        }
+    }
+}
+
+fn situations() -> Vec<Screen> {
+    let mut cases = vec![];
+    for n in 1..=5 {
+        let mut s = shaped();
+        s.rest.truncate(n);
+        cases.push(s.clone());
+        for form in ["agenda", "trip", "media"] {
+            let mut t = s.clone();
+            t.leader.form = form.into();
+            cases.push(t);
+        }
+        let mut grown = s.clone();
+        grown.leader.share = 70;
+        cases.push(grown);
+        let mut level = s.clone();
+        for i in &mut level.rest {
+            i.share = 15;
+        }
+        cases.push(level);
+    }
+    cases
+}
+
+#[test]
+fn pieces_never_form_rows_or_columns() {
+    // Three or more pieces are never a stack of bands (each its own rows) nor a row of
+    // columns (each its own columns): some share rows and some share columns.
+    for s in &situations() {
+        let p = pieces(s, 360, 760);
+        if p.len() < 3 {
+            continue;
+        }
+        let b: Vec<scene::Rect> = p.iter().map(|(_, s)| s.bounds()).collect();
+        let mut rows_meet = false;
+        let mut cols_meet = false;
+        for (k, a) in b.iter().enumerate() {
+            for c in &b[k + 1..] {
+                rows_meet |= a.y + 20 < c.y + c.h && c.y + 20 < a.y + a.h;
+                cols_meet |= a.x + 20 < c.x + c.w && c.x + 20 < a.x + a.w;
+            }
+        }
+        assert!(rows_meet && cols_meet, "a stack or a row: {b:?}");
+    }
+}
+
+#[test]
+fn a_stack_of_bands_fails_the_check() {
+    let bands = [(0, 200), (200, 200), (400, 200)];
+    let b: Vec<scene::Rect> = bands
+        .iter()
+        .map(|&(y, h)| scene::Rect { x: 0, y, w: 360, h })
+        .collect();
+    let rows_meet = b.iter().enumerate().any(|(k, a)| {
+        b[k + 1..]
+            .iter()
+            .any(|c| a.y + 20 < c.y + c.h && c.y + 20 < a.y + a.h)
+    });
+    assert!(!rows_meet);
+}
+
+/// The longest straight step in brightness across the frame, along rows or columns: a
+/// boundary that stays sharp for more than a few pixels to either side. Text and
+/// buttons make short ones; a box or tile edge makes a long one.
+fn longest_straight_edge(cv: &Canvas) -> (i32, i32) {
+    let lum = |x: i32, y: i32| {
+        let (r, g, b) = canvas::rgb(cv.get(x.clamp(0, cv.w - 1), y.clamp(0, cv.h - 1)));
+        (r * 3 + g * 6 + b) as i32 / 10
+    };
+    let step = |a: (i32, i32), b: (i32, i32), c: (i32, i32), d: (i32, i32)| {
+        (lum(a.0, a.1) - lum(b.0, b.1)).abs() > 14 && (lum(c.0, c.1) - lum(d.0, d.1)).abs() > 14
+    };
+    let (mut across, mut down) = (0, 0);
+    for y in 6..cv.h - 6 {
+        let mut run = 0;
+        for x in 0..cv.w {
+            run = if step((x, y - 1), (x, y + 1), (x, y - 6), (x, y + 6)) {
+                run + 1
+            } else {
+                0
+            };
+            across = across.max(run);
+        }
+    }
+    for x in 6..cv.w - 6 {
+        let mut run = 0;
+        for y in 0..cv.h {
+            run = if step((x - 1, y), (x + 1, y), (x - 6, y), (x + 6, y)) {
+                run + 1
+            } else {
+                0
+            };
+            down = down.max(run);
+        }
+    }
+    (across, down)
+}
+
+#[test]
+fn no_box_or_tile_edge_shows_on_screen() {
+    // Checked on the drawn frame itself: no straight edge runs across a good part of the
+    // screen, so no activity ever shows as a box, card or tile.
+    for s in &situations() {
+        let mut cv = Canvas::new(360, 760);
+        draw(&mut cv, "phone", s, "");
+        let (across, down) = longest_straight_edge(&cv);
         assert!(
-            a.x >= 0 && a.y >= 0 && a.x + a.w <= 360 && a.y + a.h <= 760,
-            "{i}"
+            across < 150 && down < 150,
+            "an edge {across} across, {down} down for {}",
+            s.leader.form
         );
-        for (j, b) in &placed {
-            let apart =
-                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
-            assert!(i == j || apart, "{i} and {j} overlap");
+    }
+}
+
+#[test]
+fn the_edge_check_sees_a_box() {
+    let mut cv = Canvas::new(360, 760);
+    cv.px.fill(scene::BASE);
+    cv.fill_rect(20, 200, 300, 260, 0x3a4060, 255);
+    let (across, down) = longest_straight_edge(&cv);
+    assert!(across >= 150 && down >= 150);
+}
+
+#[test]
+fn every_activity_fills_its_piece_with_whole_words() {
+    // The same rules fit every activity in every piece: nothing cut mid-word, and no
+    // piece left mostly empty.
+    for s in &situations() {
+        for (w, h) in [(360, 760), (390, 780), (600, 960)] {
+            for (id, p) in pieces(s, w, h).iter().skip(1) {
+                let i = s.rest.iter().find(|i| &i.id == id).unwrap();
+                let r = scene::words_in(p, i);
+                let inner = r.w - 20;
+                assert!(scene::fit_whole(i, inner, r.h - 4), "{id} cut in {r:?}");
+            }
         }
     }
 }
 
 #[test]
 fn a_rising_activity_grows_in_place() {
-    // The reel rises a level: it grows where it is, the ones under it give way, and
-    // nothing above it moves.
+    // The reel matters more: it takes more room, and the leader stays the leader.
     let s = shaped();
     let mut grown = shaped();
-    grown.rest[1].role = Role::Large as u8;
+    grown.rest[1].share = 22;
     let (a, b) = (scene::layout(&s, 360, 760), scene::layout(&grown, 360, 760));
-    let ids = |v: &[(String, scene::Rect)]| v.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(&a), ids(&b), "nobody changes place");
-    let r = |v: &[(String, scene::Rect)], id: &str| v.iter().find(|p| p.0 == id).unwrap().1;
-    assert!(r(&b, "reel").h > r(&a, "reel").h, "the reel grows");
-    assert_eq!(r(&a, "ride"), r(&b, "ride"));
-    assert!(r(&b, "arun").y >= r(&a, "arun").y);
-}
-
-#[test]
-fn two_things_on_their_way_share_the_top() {
-    // An order on a clock and a ride sit side by side, the ride's minutes at the right,
-    // as the sample designs put "Shoes in your bag" beside "8 min".
-    let mut s = shaped();
-    let shoe = s.leader.clone();
-    s.leader = s.rest.remove(2);
-    s.leader.role = Role::Lead as u8;
-    s.leader.share = 40;
-    s.rest.push(Item {
-        role: Role::Small as u8,
-        share: 10,
-        deadline_in: Some(300),
-        ..shoe
-    });
-    let places = scene::layout(&s, 360, 760);
-    let r = |id: &str| places.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(r("ride").y, r("shoe").y, "side by side");
-    assert!(r("shoe").x < r("ride").x, "the ride on the right");
-    let mut cv = Canvas::new(360, 760);
-    let hits = draw(&mut cv, "phone", &s, "");
-    assert!(hits.iter().any(|h| h.input == "act:shoe:Buy"));
+    let r =
+        |v: &[(String, Shape)], id: &str| v.iter().find(|p| p.0 == id).map_or(0, |p| p.1.area());
+    assert!(r(&b, "reel") > r(&a, "reel"), "the reel grows");
+    assert_eq!(a[0].0, b[0].0);
 }
 
 #[test]
@@ -333,15 +487,32 @@ fn what_the_stage_features_joins_it() {
     s.rest[1].note = "The shoe in this video.".into();
     s.rest[1].actions = vec!["Buy".into()];
     let placed = scene::layout(&s, 360, 760);
-    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(
-        r("reel").y,
-        r("reel2").y + r("reel2").h,
-        "right under the stage"
-    );
-    let mut cv = Canvas::new(360, 760);
-    let hits = draw(&mut cv, "phone", &s, "");
-    assert!(hits.iter().any(|h| h.input == "act:reel:Buy"));
+    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1.clone();
+    let (a, b) = (r("reel"), r("reel2"));
+    let touches = (0..760).any(|y| match (a.span(y), b.span(y)) {
+        (Some(p), Some(q)) => (p.0 - q.1).abs() <= 1 || (q.0 - p.1).abs() <= 1,
+        (Some(_), None) => b.span(y - 1).is_some(),
+        _ => false,
+    });
+    assert!(touches, "right next to the leader");
+    let first = placed.iter().position(|(i, _)| i == "reel").unwrap();
+    assert_eq!(first, 1, "first after the leader");
+    // Its answer is there to press on a tall phone and on a shorter one.
+    for h in [760, 716] {
+        let mut cv = Canvas::new(360, h);
+        let hits = draw(&mut cv, "phone", &s, "");
+        assert!(
+            hits.iter().any(|h| h.input == "act:reel:Buy"),
+            "at {h}: {:?} {:?}",
+            scene::layout(&s, 360, h)
+                .iter()
+                .find(|p| p.0 == "reel")
+                .map(|p| scene::words_in(&p.1, &s.rest[1])),
+            hits.iter()
+                .filter(|h| h.input.contains("reel"))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
@@ -362,6 +533,18 @@ fn pictures_decode_and_draw() {
     let mut big = q.clone();
     big[4..8].copy_from_slice(&100_000u32.to_be_bytes());
     assert!(image::decode(&big).is_none());
+}
+
+#[test]
+fn frames_compress_and_come_back_exactly() {
+    let s = shaped();
+    let mut cv = Canvas::new(360, 760);
+    draw(&mut cv, "phone", &s, "");
+    let q = image::encode(360, 760, &cv.px);
+    assert!(q.len() * 3 < cv.px.len() * 4, "{} bytes", q.len());
+    let back = image::decode(&q).unwrap();
+    let rgb: Vec<u32> = back.px.iter().map(|p| p & 0xffffff).collect();
+    assert_eq!(rgb, cv.px);
 }
 
 #[test]
@@ -414,8 +597,12 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
         .iter()
         .find(|(id, _)| id == "confirm")
         .expect("shown")
-        .1;
-    assert!(r.w >= 150 && r.h >= 70, "room for its words: {r:?}");
+        .1
+        .clone();
+    let piece = r.clone();
+    let asked = s.rest.iter().find(|i| i.id == "confirm").unwrap();
+    let r = scene::words_in(&r, asked);
+    assert!(r.w >= 140 && r.h >= 70, "room for its words: {r:?}");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
     for a in ["act:confirm:Confirm", "act:confirm:Cancel"] {
@@ -423,14 +610,72 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
             .iter()
             .find(|h| h.input == a)
             .unwrap_or_else(|| panic!("{a} in {r:?}"));
+        let mid = h.y + h.h / 2;
         assert!(
-            r.x <= h.x && h.x + h.w <= r.x + r.w + 10 && r.y <= h.y && h.y + h.h <= r.y + r.h + 10,
-            "{a} inside its place: {h:?} in {r:?}"
+            piece.contains(h.x + h.w / 2, mid),
+            "{a} inside its piece: {h:?}"
         );
     }
     let lit = (r.y..r.y + r.h)
         .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
-        .filter(|&(x, y)| cv.get(x, y) > 0xb0b0b0)
+        .filter(|&(x, y)| cv.get(x, y) > 0x909090)
         .count();
     assert!(lit > 150, "its title and facts are drawn");
+}
+
+#[test]
+fn the_front_layer_is_sharp_and_the_ones_behind_soften_gently() {
+    for k in [1, 2, 3] {
+        assert_eq!(scene::depth_blur(1.0, k), 0, "the biggest is in focus");
+        assert_eq!(scene::depth_blur(0.92, k), 0, "a near-equal one too");
+        let mut last = 0;
+        for f in [0.8, 0.5, 0.2, 0.0] {
+            let b = scene::depth_blur(f, k);
+            assert!(b >= last, "smaller sits further back");
+            assert!(b <= 2 * k, "never so soft that words are lost");
+            last = b;
+        }
+        assert!(last > 0, "the smallest is softened");
+    }
+}
+
+#[test]
+fn a_layer_softens_only_inside_its_own_place() {
+    let mut cv = Canvas::new(40, 40);
+    for (n, p) in cv.px.iter_mut().enumerate() {
+        *p = if (n / 40 + n % 40) % 2 == 0 {
+            0xffffff
+        } else {
+            0
+        };
+    }
+    let before = cv.clone();
+    cv.blur_rect(10, 10, 20, 20, 2);
+    for y in 0..40 {
+        for x in 0..40 {
+            let inside = (10..30).contains(&x) && (10..30).contains(&y);
+            let same = cv.get(x, y) == before.get(x, y);
+            assert_eq!(same, !inside, "({x},{y})");
+        }
+    }
+}
+
+#[test]
+fn words_behind_the_front_stay_sharp_while_pictures_soften() {
+    // A back layer draws only light and pictures (to be blurred), then its words go on top
+    // exactly as a front layer would draw them.
+    let mut whole = Canvas::new(200, 60);
+    let mut split = Canvas::new(200, 60);
+    let mut all = ui::Ui::new(&mut whole, 1);
+    all.glow(30.0, 30.0, 20.0, 0xff0000, 200);
+    all.text(font::Size::Body, 4, 4, "Play", FG, 255);
+    let mut ui = ui::Ui::new(&mut split, 1);
+    ui.layer = ui::Layer::Back;
+    let w = ui.text(font::Size::Body, 4, 4, "Play", FG, 255);
+    assert!(w > 0, "words are still measured");
+    ui.glow(30.0, 30.0, 20.0, 0xff0000, 200);
+    ui.layer = ui::Layer::Words;
+    ui.glow(30.0, 30.0, 20.0, 0x00ff00, 200);
+    ui.text(font::Size::Body, 4, 4, "Play", FG, 255);
+    assert_eq!(whole, split);
 }
