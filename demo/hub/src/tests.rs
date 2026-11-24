@@ -310,6 +310,10 @@ mod actions {
         m.tasks.iter().find(|t| t.id == id)
     }
 
+    fn task_mut<'a>(m: &'a mut Moment, id: &str) -> &'a mut crate::moment::Task {
+        m.tasks.iter_mut().find(|t| t.id == id).unwrap()
+    }
+
     #[test]
     fn only_actions_with_no_effect_run_without_asking() {
         for e in [
@@ -376,13 +380,25 @@ mod actions {
     }
 
     #[test]
-    fn a_chance_that_ran_out_is_no_longer_offered() {
+    fn a_closed_offer_is_no_longer_offered_but_other_deadlines_pass() {
         let (_c, mut m) = (catalog(), opening("morning", NOW));
         let due = task(&m, "shoe").unwrap().deadline.unwrap();
         expire(&mut m, due - 1);
-        assert!(task(&m, "shoe").is_some());
+        assert_eq!(task(&m, "shoe").unwrap().actions, ["Buy"]);
         expire(&mut m, due);
-        assert!(task(&m, "shoe").is_none(), "no Buy after ordering closed");
+        let shoe = task(&m, "shoe").unwrap();
+        assert!(shoe.actions.is_empty(), "no Buy after ordering closed");
+        assert!(shoe.deadline.is_none() && shoe.lines[0] == "Ordering closed");
+        // A ride past its arrival time and a meeting at its start stay, as they were.
+        let late = NOW + 10_000;
+        for id in ["ride", "standup"] {
+            task_mut(&mut m, id).deadline = Some(late - 1);
+        }
+        expire(&mut m, late);
+        for id in ["ride", "standup"] {
+            let t = task(&m, id).unwrap_or_else(|| panic!("{id} stays"));
+            assert!(!t.actions.is_empty(), "{id} keeps its actions");
+        }
     }
 
     #[test]
