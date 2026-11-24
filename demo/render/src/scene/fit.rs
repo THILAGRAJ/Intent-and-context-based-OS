@@ -77,6 +77,9 @@ enum Part {
     Actions(Vec<Vec<String>>),
 }
 
+/// How close words come to a shape's edge.
+const EDGE_PAD: i32 = 18;
+
 /// How an activity fills a place: its parts, the words' width and where its picture goes.
 pub(super) struct Plan {
     parts: Vec<Part>,
@@ -304,7 +307,11 @@ pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut 
     }
     let w = p.text_w;
     let strong = 225 + i.heat as u32 * 30 / 100;
+    let base = x;
     for part in &p.parts {
+        // Words follow the shape's left edge, so a slanted border is met by slanted text.
+        let x0 = base;
+        let x = ui.edge_x(base, y, EDGE_PAD);
         match part {
             Part::Kicker => {
                 let mut k = kicker(i);
@@ -321,14 +328,16 @@ pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut 
             Part::Title(rows, s) => {
                 let mut ty = y;
                 for t in rows {
-                    ui.text(*s, x, ty, t, FG, strong);
+                    let rx = ui.edge_x(x0, ty, EDGE_PAD);
+                    ui.text(*s, rx, ty, t, FG, strong);
                     ty += ui.lh(*s);
                 }
             }
             Part::Note(rows) => {
                 let mut ty = y;
                 for t in rows {
-                    ui.text(Size::Small, x, ty, t, NOTE, 245);
+                    let rx = ui.edge_x(x0, ty, EDGE_PAD);
+                    ui.text(Size::Small, rx, ty, t, NOTE, 245);
                     ty += ui.lh(Size::Small);
                 }
             }
@@ -338,7 +347,8 @@ pub(super) fn draw(ui: &mut Ui, i: &Item, r: Rect, p: &Plan, x: i32, hits: &mut 
             Part::Facts(rows, s) => {
                 let mut ty = y;
                 for t in rows {
-                    ui.text(*s, x, ty, t, DIM, 240);
+                    let rx = ui.edge_x(x0, ty, EDGE_PAD);
+                    ui.text(*s, rx, ty, t, DIM, 240);
                     ty += ui.lh(*s);
                 }
             }

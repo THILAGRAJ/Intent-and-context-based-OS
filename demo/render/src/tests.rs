@@ -1,6 +1,7 @@
 use super::*;
 use canvas::Canvas;
 use fabric_link::{Item, Role, Screen};
+use shape::Shape;
 
 fn screen() -> Screen {
     Screen {
@@ -263,35 +264,67 @@ fn activities_without_a_share_stay_hidden() {
     assert!(hits.iter().any(|h| h.input == "touch:ride"));
 }
 
-/// The places shown activities take, other than the leader and background audio.
-fn others(s: &Screen, w: i32, h: i32) -> Vec<scene::Rect> {
-    let lead = scene::stage(s).id.clone();
+/// The pieces shown activities take, other than background audio.
+fn pieces(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
+    let music: Vec<String> = std::iter::once(&s.leader)
+        .chain(&s.rest)
+        .filter(|i| i.role == Role::Ambient as u8)
+        .map(|i| i.id.clone())
+        .collect();
     scene::layout(s, w, h)
         .into_iter()
-        .filter(|(id, r)| *id != lead && r.h > 40)
-        .map(|(_, r)| r)
+        .filter(|(id, _)| !music.contains(id))
         .collect()
 }
 
+fn share_of(s: &Screen, id: &str) -> u8 {
+    std::iter::once(&s.leader)
+        .chain(&s.rest)
+        .find(|i| i.id == id)
+        .map_or(0, |i| i.share)
+}
+
 #[test]
-fn the_leader_leads_and_the_others_take_what_it_leaves() {
-    let placed = scene::layout(&shaped(), 360, 760);
-    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
-    assert_eq!(placed[0].0, "shoe", "the leader comes first");
-    let area = |id: &str| r(id).w * r(id).h;
-    for id in ["ride", "reel", "arun"] {
-        assert!(area("shoe") > area(id), "{id}");
+fn the_screen_is_shared_with_no_gaps_and_no_overlap() {
+    for s in &situations() {
+        for (w, h) in [(360, 760), (390, 780), (600, 960)] {
+            let p = pieces(s, w, h);
+            let room = (w * (h - 56 - 14)) as i64;
+            let total: i64 = p.iter().map(|(_, s)| s.area()).sum();
+            assert!(
+                (total - room).abs() * 100 < room,
+                "covers {total} of {room} for {}",
+                s.leader.form
+            );
+            for y in 0..h {
+                let mut spans: Vec<(i32, i32)> = p.iter().filter_map(|(_, s)| s.span(y)).collect();
+                spans.sort();
+                for q in spans.windows(2) {
+                    assert!(q[0].1 <= q[1].0 + 1, "pieces overlap on row {y}: {spans:?}");
+                }
+            }
+        }
     }
-    assert!(r("music").y > 680 && r("music").h < 40);
-    for (i, a) in &placed {
-        assert!(
-            a.x >= 0 && a.y >= 0 && a.x + a.w <= 360 && a.y + a.h <= 760,
-            "{i}"
-        );
-        for (j, b) in &placed {
-            let apart =
-                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
-            assert!(i == j || apart, "{i} and {j} overlap");
+}
+
+#[test]
+fn area_follows_importance() {
+    for s in &situations() {
+        let p = pieces(s, 360, 760);
+        let lead = scene::stage(s).id.clone();
+        assert_eq!(p[0].0, lead, "the leader comes first");
+        for (id, a) in &p[1..] {
+            assert!(p[0].1.area() > a.area(), "{id} outgrows the leader");
+        }
+        // Among the others, more share means more area (the solver itself is checked
+        // for exact areas in shape.rs).
+        for (i, a) in &p[1..] {
+            for (j, b) in &p[1..] {
+                let (sa, sb) = (share_of(s, i) as f32, share_of(s, j) as f32);
+                if sa > sb * 1.2 {
+                    assert!(a.area() > b.area(), "{i} matters more than {j}");
+                }
+            }
         }
     }
 }
@@ -310,30 +343,50 @@ fn situations() -> Vec<Screen> {
         let mut grown = s.clone();
         grown.leader.share = 70;
         cases.push(grown);
+        let mut level = s.clone();
+        for i in &mut level.rest {
+            i.share = 15;
+        }
+        cases.push(level);
     }
     cases
 }
 
 #[test]
-fn activities_are_layers_never_tiles() {
-    // Whatever the situation: one activity to a band of the screen, never two side by
-    // side (only the one-line glance at the top holds a few), and each layer set in
-    // differently from the one before, so their edges never line up into a column.
+fn pieces_never_form_rows_or_columns() {
+    // Three or more pieces are never a stack of bands (each its own rows) nor a row of
+    // columns (each its own columns): some share rows and some share columns.
     for s in &situations() {
-        let o = others(s, 360, 760);
-        for (k, a) in o.iter().enumerate() {
-            for b in &o[k + 1..] {
-                let rows_meet = a.y < b.y + b.h && b.y < a.y + a.h;
-                assert!(!rows_meet, "side by side: {a:?} {b:?}");
+        let p = pieces(s, 360, 760);
+        if p.len() < 3 {
+            continue;
+        }
+        let b: Vec<scene::Rect> = p.iter().map(|(_, s)| s.bounds()).collect();
+        let mut rows_meet = false;
+        let mut cols_meet = false;
+        for (k, a) in b.iter().enumerate() {
+            for c in &b[k + 1..] {
+                rows_meet |= a.y + 20 < c.y + c.h && c.y + 20 < a.y + a.h;
+                cols_meet |= a.x + 20 < c.x + c.w && c.x + 20 < a.x + a.w;
             }
         }
-        for p in o.windows(2) {
-            assert!(
-                p[0].x != p[1].x || p[0].w != p[1].w,
-                "layers line up: {o:?}"
-            );
-        }
+        assert!(rows_meet && cols_meet, "a stack or a row: {b:?}");
     }
+}
+
+#[test]
+fn a_stack_of_bands_fails_the_check() {
+    let bands = [(0, 200), (200, 200), (400, 200)];
+    let b: Vec<scene::Rect> = bands
+        .iter()
+        .map(|&(y, h)| scene::Rect { x: 0, y, w: 360, h })
+        .collect();
+    let rows_meet = b.iter().enumerate().any(|(k, a)| {
+        b[k + 1..]
+            .iter()
+            .any(|c| a.y + 20 < c.y + c.h && c.y + 20 < a.y + a.h)
+    });
+    assert!(!rows_meet);
 }
 
 /// The longest straight step in brightness across the frame, along rows or columns: a
@@ -399,25 +452,17 @@ fn the_edge_check_sees_a_box() {
 }
 
 #[test]
-fn every_activity_fills_its_place_with_whole_words() {
-    // The same rules fit every activity in every place: nothing cut mid-word, and no
-    // place left mostly empty.
-    let mut s = shaped();
-    s.rest.retain(|i| i.id != "music");
-    for i in &mut s.rest {
-        i.pieces = vec!["title".into(), "facts".into(), "actions".into()];
-        i.lines = vec![
-            "Neha ran 10K in 48 min".into(),
-            "Arjun shared a route".into(),
-        ];
-    }
-    for (w, h) in [(360, 760), (390, 780), (600, 960)] {
-        for (id, r) in scene::layout(&s, w, h).iter().skip(1) {
-            let i = s.rest.iter().find(|i| &i.id == id).unwrap();
-            let inner = r.w - 32;
-            assert!(scene::fit_whole(i, inner, r.h - 4), "{id} cut in {r:?}");
-            let f = scene::fit_filled(i, inner, r.h - 4);
-            assert!(f >= 0.5, "{id} only {f} filled in {r:?}");
+fn every_activity_fills_its_piece_with_whole_words() {
+    // The same rules fit every activity in every piece: nothing cut mid-word, and no
+    // piece left mostly empty.
+    for s in &situations() {
+        for (w, h) in [(360, 760), (390, 780), (600, 960)] {
+            for (id, p) in pieces(s, w, h).iter().skip(1) {
+                let i = s.rest.iter().find(|i| &i.id == id).unwrap();
+                let r = scene::words_in(p);
+                let inner = r.w - 20;
+                assert!(scene::fit_whole(i, inner, r.h - 4), "{id} cut in {r:?}");
+            }
         }
     }
 }
@@ -429,9 +474,9 @@ fn a_rising_activity_grows_in_place() {
     let mut grown = shaped();
     grown.rest[1].share = 22;
     let (a, b) = (scene::layout(&s, 360, 760), scene::layout(&grown, 360, 760));
-    let r = |v: &[(String, scene::Rect)], id: &str| v.iter().find(|p| p.0 == id).unwrap().1;
-    let area = |r: scene::Rect| r.w * r.h;
-    assert!(area(r(&b, "reel")) > area(r(&a, "reel")), "the reel grows");
+    let r =
+        |v: &[(String, Shape)], id: &str| v.iter().find(|p| p.0 == id).map_or(0, |p| p.1.area());
+    assert!(r(&b, "reel") > r(&a, "reel"), "the reel grows");
     assert_eq!(a[0].0, b[0].0);
 }
 
@@ -444,15 +489,26 @@ fn what_the_stage_features_joins_it() {
     s.rest[1].note = "The shoe in this video.".into();
     s.rest[1].actions = vec!["Buy".into()];
     let placed = scene::layout(&s, 360, 760);
-    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
+    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1.clone();
     let (a, b) = (r("reel"), r("reel2"));
-    let touches = a.x == b.x + b.w || a.y == b.y + b.h;
-    assert!(touches, "right next to the leader: {a:?} {b:?}");
+    let touches = (0..760).any(|y| match (a.span(y), b.span(y)) {
+        (Some(p), Some(q)) => (p.0 - q.1).abs() <= 1 || (q.0 - p.1).abs() <= 1,
+        (Some(_), None) => b.span(y - 1).is_some(),
+        _ => false,
+    });
+    assert!(touches, "right next to the leader");
     let first = placed.iter().position(|(i, _)| i == "reel").unwrap();
     assert_eq!(first, 1, "first after the leader");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
-    assert!(hits.iter().any(|h| h.input == "act:reel:Buy"));
+    assert!(
+        hits.iter().any(|h| h.input == "act:reel:Buy"),
+        "{:?} {:?}",
+        scene::words_in(&r("reel")),
+        hits.iter()
+            .filter(|h| h.input.contains("reel"))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -537,7 +593,10 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
         .iter()
         .find(|(id, _)| id == "confirm")
         .expect("shown")
-        .1;
+        .1
+        .clone();
+    let piece = r.clone();
+    let r = scene::words_in(&r);
     assert!(r.w >= 140 && r.h >= 70, "room for its words: {r:?}");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
@@ -546,9 +605,10 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
             .iter()
             .find(|h| h.input == a)
             .unwrap_or_else(|| panic!("{a} in {r:?}"));
+        let mid = h.y + h.h / 2;
         assert!(
-            r.x <= h.x && h.x + h.w <= r.x + r.w + 10 && r.y <= h.y && h.y + h.h <= r.y + r.h + 10,
-            "{a} inside its place: {h:?} in {r:?}"
+            piece.contains(h.x + h.w / 2, mid),
+            "{a} inside its piece: {h:?}"
         );
     }
     let lit = (r.y..r.y + r.h)

@@ -31,8 +31,12 @@ fn settle(app: &mut App) -> Instant {
 }
 
 /// The rectangle each activity has on screen once the layout settles.
-fn rect_of(app: &App, id: &str) -> Option<fabric_render::scene::Rect> {
-    app.places.iter().find(|(i, _)| i.id == id).map(|(_, r)| *r)
+/// How much of the screen each activity has once the layout settles.
+fn area_of(app: &App, id: &str) -> Option<i64> {
+    app.places
+        .iter()
+        .find(|(i, _)| i.id == id)
+        .map(|(_, r)| r.area())
 }
 
 #[test]
@@ -41,10 +45,10 @@ fn activities_share_the_screen_and_grow_shrink_and_step_aside() {
     app.on_msg(screen("shoe"));
     settle(&mut app);
     let (shoe, ride) = (
-        rect_of(&app, "shoe").unwrap(),
-        rect_of(&app, "ride").unwrap(),
+        area_of(&app, "shoe").unwrap(),
+        area_of(&app, "ride").unwrap(),
     );
-    assert!(shoe.h > ride.h, "the bigger share gets more of the screen");
+    assert!(shoe > ride, "the bigger share gets more of the screen");
     // The ride becomes urgent: it grows and the shoe shrinks, smoothly.
     let Msg::Screen(mut s) = screen("ride") else {
         unreachable!()
@@ -59,12 +63,9 @@ fn activities_share_the_screen_and_grow_shrink_and_step_aside() {
     app.on_msg(Msg::Screen(s.clone()));
     let m = app.morph.as_ref().expect("the layout morphs").start;
     let mid = app.current_places(m + MORPH / 2);
-    let mid_ride = mid.iter().find(|(i, _)| i.id == "ride").unwrap().1;
-    let end_ride = rect_of(&app, "ride").unwrap();
-    assert!(
-        ride.h < mid_ride.h && mid_ride.h < end_ride.h,
-        "grows over time"
-    );
+    let mid_ride = mid.iter().find(|(i, _)| i.id == "ride").unwrap().1.area();
+    let end_ride = area_of(&app, "ride").unwrap();
+    assert!(ride < mid_ride && mid_ride < end_ride, "grows over time");
     assert!(app.next_frame(m + MORPH / 2).is_some());
     app.next_frame(m + MORPH);
     assert!(app.morph.is_none());
@@ -72,7 +73,7 @@ fn activities_share_the_screen_and_grow_shrink_and_step_aside() {
     s.rest.clear();
     s.leader.share = 100;
     app.on_msg(Msg::Screen(s));
-    assert!(rect_of(&app, "shoe").is_none());
+    assert!(area_of(&app, "shoe").is_none());
     let m = app.morph.as_ref().unwrap().start;
     assert!(
         app.current_places(m + MORPH / 2)
@@ -85,7 +86,7 @@ fn activities_share_the_screen_and_grow_shrink_and_step_aside() {
             .iter()
             .any(|(i, _)| i.id == "shoe")
     );
-    assert!(rect_of(&app, "ride").unwrap().h > end_ride.h);
+    assert!(area_of(&app, "ride").unwrap() > end_ride);
 }
 
 #[test]

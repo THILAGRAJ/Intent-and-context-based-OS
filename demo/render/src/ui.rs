@@ -32,6 +32,8 @@ pub struct Ui<'a> {
     pub focus: u32,
     /// The part being drawn now.
     pub layer: Layer,
+    /// The shape words are drawn in, when they follow its left edge.
+    pub edge: Option<crate::shape::Shape>,
 }
 
 impl<'a> Ui<'a> {
@@ -42,6 +44,16 @@ impl<'a> Ui<'a> {
             Layer::All => true,
             Layer::Back => !words,
             Layer::Words => words,
+        }
+    }
+
+    /// Where a line of words starting at `x` on row `y` begins when it follows the shape's
+    /// left edge: as far left as the shape allows there, keeping `pad`, never further
+    /// right than `x`.
+    pub fn edge_x(&self, x: i32, y: i32, pad: i32) -> i32 {
+        match self.edge.as_ref().and_then(|e| e.span(y)) {
+            Some((a, _)) => (a + pad).min(x),
+            None => x,
         }
     }
 
@@ -69,6 +81,7 @@ impl<'a> Ui<'a> {
             effects: true,
             focus: 255,
             layer: Layer::All,
+            edge: None,
         }
     }
 
@@ -141,8 +154,10 @@ impl<'a> Ui<'a> {
         // Light is never clipped: it spills softly past an activity's place, so no place
         // ever shows an edge.
         let clip = self.cv.clip.take();
+        let mask = self.cv.mask.take();
         self.cv.glow(x * s, y * s, r * s, c, a);
         self.cv.clip = clip;
+        self.cv.mask = mask;
     }
 
     #[allow(clippy::too_many_arguments)]
