@@ -441,13 +441,12 @@ impl App {
             })
             .collect();
         let refs: Vec<(&Item, Rect)> = placed.iter().map(|(i, r)| (i, *r)).collect();
-        let shown = self.places.len();
-        let hidden = (1 + s.rest.len()).saturating_sub(shown) + s.held as usize;
+        let hidden = (1 + s.rest.len()).saturating_sub(self.places.len()) + s.held as usize;
         let stage = fabric_render::scene::stage(s).clone();
         let mut ui = Ui::new(&mut self.frame, self.scale);
         ui.images = Some(&self.images);
         ui.effects = self.effects;
-        self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &self.typed);
+        self.hits = paint(&mut ui, &refs, Some(&stage), hidden, &self.typed);
     }
 
     /// Countdowns tick on the device every second; the hub only corrects them.
