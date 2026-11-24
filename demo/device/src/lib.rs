@@ -14,7 +14,7 @@ pub mod sim;
 pub use display::{Display, Fit, Native};
 use fabric_link::{Item, Msg, Screen, recv, send};
 use fabric_render::canvas::Canvas;
-use fabric_render::scene::{layout, paint};
+use fabric_render::scene::{layout_from, paint};
 use fabric_render::shape::Shape;
 use fabric_render::ui::Images;
 use fabric_render::ui::Ui;
@@ -299,7 +299,12 @@ impl App {
     fn rearrange(&mut self, s: &Screen, now: Instant) {
         let (w, h) = (self.frame.w / self.scale, self.frame.h / self.scale);
         let all: Vec<&Item> = std::iter::once(&s.leader).chain(&s.rest).collect();
-        let to: Vec<(Item, Shape)> = layout(s, w, h)
+        let before: Vec<(String, Shape)> = self
+            .places
+            .iter()
+            .map(|(i, p)| (i.id.clone(), p.clone()))
+            .collect();
+        let to: Vec<(Item, Shape)> = layout_from(s, w, h, &before)
             .into_iter()
             .filter_map(|(id, r)| all.iter().find(|i| i.id == id).map(|i| ((*i).clone(), r)))
             .collect();

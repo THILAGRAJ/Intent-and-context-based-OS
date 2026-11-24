@@ -679,3 +679,24 @@ fn words_behind_the_front_stay_sharp_while_pictures_soften() {
     ui.text(font::Size::Body, 4, 4, "Play", FG, 255);
     assert_eq!(whole, split);
 }
+
+#[test]
+fn when_one_activity_rises_the_rest_stay_where_they_are() {
+    let s = shaped();
+    let mut grown = shaped();
+    grown.rest[1].share = 22;
+    let before = scene::layout(&s, 360, 760);
+    let after = scene::layout_from(&grown, 360, 760, &before);
+    let rising = &grown.rest[1].id;
+    for (id, p) in &after {
+        if id == rising {
+            continue;
+        }
+        let Some((_, q)) = before.iter().find(|(b, _)| b == id) else {
+            continue;
+        };
+        let ((x0, y0), (x1, y1)) = (q.centre(), p.centre());
+        let moved = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+        assert!(moved < 70.0, "{id} moved {moved} px");
+    }
+}

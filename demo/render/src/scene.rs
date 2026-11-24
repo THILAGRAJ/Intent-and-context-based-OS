@@ -28,6 +28,8 @@ mod fit;
 
 /// The scene's base: a deep navy, lifted so the leader's light can fill it.
 pub const BASE: u32 = 0x131824;
+/// The shadow a front layer casts on the ones behind it.
+const SHADOW: u32 = 0x05070c;
 const LINK: u32 = 0x8cc4ff;
 const NOTE: u32 = 0x9fb8d8;
 const ROUTE: u32 = 0x9fc8ff;
@@ -47,9 +49,11 @@ const STAGE_MIN: i32 = 240;
 /// words.
 const MIN_PIECE: i32 = 120;
 /// The least of the screen the activity in focus keeps.
-const LEAD_LEAST: f32 = 0.32;
+const LEAD_LEAST: f32 = 0.4;
+/// How much keeping activities where they were counts against a prettier arrangement.
+const STAY: f32 = 2.5;
 /// The least height of the leader's words room.
-const LEAD_ROOM: i32 = 210;
+const LEAD_ROOM: i32 = 260;
 /// Room above the leader's words for which app it is and why.
 const LEAD_HEAD: i32 = 26;
 
@@ -168,6 +172,13 @@ pub fn words_in(p: &Shape, i: &Item) -> Rect {
 }
 
 pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
+    layout_from(s, w, h, &[])
+}
+
+/// The same, moving on from the places activities have now (`before`): what stays
+/// shown keeps near where it was, so when one activity rises only it and the room it
+/// takes change; the rest stay steady instead of the whole screen rearranging.
+pub fn layout_from(s: &Screen, w: i32, h: i32, before: &[(String, Shape)]) -> Vec<(String, Shape)> {
     let stage = stage_of(s);
     let st = stage.id.as_str();
     let items = shown(s);
@@ -197,12 +208,19 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
     // Areas by share, the leader never under 40% of the screen, and every piece at least
     // the room its own essentials take (its name, what it is, its answers): an activity
     // owed less than that gets it from the others; one that cannot get it waits.
-    let least = |i: &Item| {
+    // With `pics`, an activity's floor also holds its small picture.
+    let least = |i: &Item, pics: bool| {
         let w = MIN_PIECE + 30;
-        ((fit::least(i, w) + 60) * w) as f32 * 1.5
+        let h = if pics {
+            fit::least(i, w)
+        } else {
+            fit::least_words(i, w)
+        };
+        ((h + 60) * w) as f32 * 1.5
     };
-    let mut kept = others.clone();
-    let areas = loop {
+    // The areas for `kept`, and whether every one gets its floor.
+    let share_out = |kept: &[&Item], pics: bool| {
+        let least = |i: &Item| least(i, pics);
         let rest: f32 = kept.iter().map(|i| i.share.max(1) as f32).sum();
         let lead = (stage.share.max(1) as f32).max(rest * LEAD_LEAST / (1.0 - LEAD_LEAST));
         let total = lead + rest;
@@ -251,38 +269,99 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
             .enumerate()
             .all(|(k, i)| a[k + 1] >= least(i) * 0.97)
             && a[0] >= room_area * (LEAD_LEAST - 0.01);
-        if fits || kept.is_empty() {
-            break a;
+        (a, fits)
+    };
+    let mut kept = others.clone();
+    // Each round: share out the areas, try the arrangements, and keep the best; if even
+    // the best leaves an activity without room for what it must say, the one that
+    // matters least waits and the rest share again.
+    let chosen = loop {
+        let areas = loop {
+            // Room for every picture if it can be had; pictures give way before any
+            // activity has to wait.
+            let (a, fits) = share_out(&kept, true);
+            if fits || kept.is_empty() {
+                break a;
+            }
+            let (a, fits) = share_out(&kept, false);
+            if fits {
+                break a;
+            }
+            // The one that matters least waits; a question waiting for an answer never does.
+            match kept.iter().rposition(|i| i.form != "confirm") {
+                Some(k) => {
+                    kept.remove(k);
+                }
+                None => break a,
+            }
+        };
+        // Where each would like to sit is chosen for how the whole screen will look: a few
+        // ways of placing the leader and turning the others round it are each sketched, and
+        // the one that reads best wins (see [`beauty`]). Nothing is a fixed spot: what wins
+        // depends on what is shown and how much each matters.
+        let lead_eye = match stage.form.as_str() {
+            "media" | "trip" => 0.42,
+            _ => 0.3,
+        };
+        let shown: Vec<&Item> = std::iter::once(stage).chain(kept.iter().copied()).collect();
+        let mut best: Option<(f32, Vec<Shape>)> = None;
+        let was = |id: &str| {
+            before
+                .iter()
+                .find(|(b, _)| b == id)
+                .map(|(_, p)| p.centre())
+        };
+        let mut tries = arrangements(room, st, &kept, &areas);
+        // Staying where things are is always one of the ways tried.
+        if shown.iter().any(|i| was(&i.id).is_some())
+            && let Some(first) = tries.first().cloned()
+        {
+            let stay: Vec<shape::Want> = shown
+                .iter()
+                .zip(first)
+                .map(|(i, w)| shape::Want {
+                    at: was(&i.id).unwrap_or(w.at),
+                    ..w
+                })
+                .collect();
+            tries.push(stay);
         }
-        // The one that matters least waits; a question waiting for an answer never does.
+        let diag = ((room.w * room.w + room.h * room.h) as f32).sqrt();
+        for (k, wants) in tries.into_iter().enumerate() {
+            let cells = shape::settle(room, &wants);
+            // Moving what was already on screen costs: a calm screen beats a slightly
+            // prettier one that shuffles everything.
+            let moved: f32 = shown
+                .iter()
+                .zip(&cells)
+                .filter_map(|(i, c)| {
+                    let (x0, y0) = was(&i.id)?;
+                    let (x1, y1) = c.centre();
+                    Some(((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt() / diag)
+                })
+                .sum();
+            let score = beauty(room, &cells, &shown, lead_eye) + 0.03 * home(&format!("{st}{k}"))
+                - moved * STAY;
+            if best.as_ref().is_none_or(|(b, _)| score > *b) {
+                best = Some((score, cells));
+            }
+        }
+        let cells = shape::flow(room, &best.map(|(_, c)| c).unwrap_or_default());
+        let roomy = shown.iter().zip(&cells).skip(1).all(|(i, c)| {
+            let r = words_room(c, i, false);
+            r.h >= fit::least_words(i, r.w) && r.w >= MIN_PIECE
+        });
+        if roomy {
+            break cells;
+        }
         match kept.iter().rposition(|i| i.form != "confirm") {
             Some(k) => {
                 kept.remove(k);
             }
-            None => break a,
+            None => break cells,
         }
     };
-    // Where each would like to sit is chosen for how the whole screen will look: a few
-    // ways of placing the leader and turning the others round it are each sketched, and
-    // the one that reads best wins (see [`beauty`]). Nothing is a fixed spot: what wins
-    // depends on what is shown and how much each matters.
-    let lead_eye = match stage.form.as_str() {
-        "media" | "trip" => 0.42,
-        _ => 0.3,
-    };
-    let shown: Vec<&Item> = std::iter::once(stage).chain(kept.iter().copied()).collect();
-    let mut best: Option<(f32, Vec<Shape>)> = None;
-    for (k, wants) in arrangements(room, st, &kept, &areas)
-        .into_iter()
-        .enumerate()
-    {
-        let cells = shape::settle(room, &wants);
-        let score = beauty(room, &cells, &shown, lead_eye) + 0.03 * home(&format!("{st}{k}"));
-        if best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, cells));
-        }
-    }
-    let pieces = shape::flow(room, &best.map(|(_, c)| c).unwrap_or_default());
+    let pieces = chosen;
     let mut out: Vec<(String, Shape)> = std::iter::once(stage.id.clone())
         .chain(kept.iter().map(|i| i.id.clone()))
         .zip(pieces)
@@ -377,6 +456,10 @@ fn beauty(room: Rect, cells: &[Shape], items: &[&Item], eye: f32) -> f32 {
         // The leader's picture and name want a full, tall room to stand in.
         if k == 0 {
             score += (r.h as f32 / (LEAD_ROOM as f32 * 1.6)).min(1.0) * 0.8;
+            // Its headline needs whole lines: a narrow leader cuts its own name.
+            if r.w < 240 || r.h < LEAD_ROOM {
+                score -= 3.0;
+            }
         }
         // Where the words and pictures will be seen, the leader's counting most.
         let ink = (r.w * r.h) as f32 * if k == 0 { 1.5 } else { 1.0 };
@@ -422,8 +505,9 @@ pub fn paint(
         }
         let (cx, cy) = p.centre();
         let reach = (p.area() as f32).sqrt() * 0.85;
-        ui.glow(cx, cy, reach, item.light, 95);
-        ui.glow(cx, cy - reach * 0.4, reach * 0.45, item.light, 60);
+        // Quiet next to the leader's: one warm light leads the room, as in the samples.
+        ui.glow(cx, cy, reach, item.light, 50);
+        ui.glow(cx, cy - reach * 0.4, reach * 0.45, item.light, 28);
     }
     // A trip on screen keeps its streets faintly under the whole scene, leading or not.
     if let Some((trip, _)) = placed.iter().find(|(i, _)| i.form == "trip" && i.id != st) {
@@ -468,6 +552,9 @@ pub fn paint(
     let k = ui.s;
     for (item, piece, front) in order {
         let level = role(item, st);
+        if level == Role::Lead {
+            lift(ui, piece);
+        }
         let r = words_room(piece, item, level == Role::Lead);
         if r.h < 6 || r.w < 6 {
             continue;
@@ -546,7 +633,7 @@ fn tint(ui: &mut Ui, placed: &[(&Item, Shape)], st: &str) {
         if item.id == st {
             continue;
         }
-        let strength = 26;
+        let strength = 18;
         let c = crate::canvas::mix(BASE, item.light, strength);
         for (k, (a, b)) in p.rows.iter().enumerate() {
             let y = p.y + k as i32;
@@ -593,13 +680,51 @@ fn tint(ui: &mut Ui, placed: &[(&Item, Shape)], st: &str) {
     }
 }
 
+/// The leader floats over the others: a soft shadow falls from its piece onto the
+/// activities behind it, so it reads as a layer in front, not a patch beside them.
+fn lift(ui: &mut Ui, piece: &Shape) {
+    if !ui.effects || piece.is_empty() {
+        return;
+    }
+    let (w, h) = (ui.w.max(1), ui.h.max(1));
+    // The shadow's shape: the piece, dropped a little, softened a lot.
+    let drop = 10;
+    let mut m = crate::canvas::Canvas::new(w, h);
+    for (k, (a, b)) in piece.rows.iter().enumerate() {
+        let y = piece.y + k as i32 + drop;
+        if y < 0 || y >= h {
+            continue;
+        }
+        for x in (*a).max(0)..(*b).min(w) {
+            m.px[(y * w + x) as usize] = 255;
+        }
+    }
+    m.blur(22);
+    let k = ui.s.max(1);
+    let (cw, ch) = (ui.cv.w, ui.cv.h);
+    for y in 0..ch {
+        let ly = (y / k).min(h - 1);
+        for x in 0..cw {
+            let lx = (x / k).min(w - 1);
+            if piece.contains(lx, ly) {
+                continue;
+            }
+            let a = m.px[(ly * w + lx) as usize] & 255;
+            if a > 0 {
+                let i = (y * cw + x) as usize;
+                ui.cv.px[i] = crate::canvas::mix(ui.cv.px[i], SHADOW, a * 170 / 255);
+            }
+        }
+    }
+}
+
 /// Where an activity's words and pictures go inside its piece: an upright room in it, wide
 /// enough for whole lines (the leader's a little wider still) and tall enough for what
 /// it must say at that width: its name, what it is, its answers.
 fn words_room(p: &Shape, i: &Item, lead: bool) -> Rect {
     if lead {
         // The leader's picture and name stand in the fullest room its piece has.
-        let best = [240, 200]
+        let best = [280, 240]
             .into_iter()
             .map(|w| p.inner_at_least(w, LEAD_ROOM))
             .max_by_key(|r| r.w * r.h)
@@ -611,18 +736,26 @@ fn words_room(p: &Shape, i: &Item, lead: bool) -> Rect {
     let widths = [if lead { 240 } else { 170 }, 140, 110];
     // The leader's words are laid out from both ends of its room (name in the middle,
     // its answer at the foot), so it needs a fuller room than the others' essentials.
-    let least = |w: i32| {
+    let least = |w: i32, pics: bool| {
         if lead {
             LEAD_ROOM
-        } else {
+        } else if pics {
             fit::least(i, w).max(96)
+        } else {
+            fit::least_words(i, w).max(96)
         }
     };
-    // The widest room its essentials fit in; failing that, the widest that holds a few
-    // lines; a narrow piece settles for narrower lines rather than none.
-    widths
-        .into_iter()
-        .map(|w| p.inner_at_least(w, least(w)))
+    // The widest room its essentials and picture fit in; else the widest its words fit
+    // in (the picture gives way before the lines get narrow); else the widest that holds
+    // a few lines; a narrow piece settles for narrower lines rather than none.
+    let (wide, narrow) = (&widths[..2], &widths[2..]);
+    let tries = wide
+        .iter()
+        .map(|&w| (w, true))
+        .chain(wide.iter().map(|&w| (w, false)))
+        .chain(narrow.iter().flat_map(|&w| [(w, true), (w, false)]));
+    tries
+        .map(|(w, pics)| p.inner_at_least(w, least(w, pics)))
         .find(|r| r.h > 0)
         .or_else(|| {
             widths
@@ -660,7 +793,7 @@ fn draw_item(ui: &mut Ui, item: &Item, r: Rect, level: Role, why: &str, hits: &m
 /// How out of focus the words of an activity this far back are: none for the front
 /// ones, a touch for the furthest, never so much they cannot be read.
 pub fn words_blur(front: f32, k: i32) -> i32 {
-    if front >= 0.3 {
+    if front >= 0.2 {
         return 0;
     }
     (k as f32 * 0.8).round().max(1.0) as i32
@@ -872,7 +1005,9 @@ fn route(ui: &mut Ui, i: &Item, r: Rect) {
     let pts: Vec<(f32, f32)> = (0..=40)
         .map(|k| {
             let p = k as f32 / 40.0;
-            let x = x0 + w * (0.45 + 0.45 * p) + (p * TAU).sin() * w * 0.05 * (0.5 + bend);
+            // It runs beside the trip's words (they keep the first three fifths), never
+            // through them.
+            let x = x0 + w * (0.64 + 0.28 * p) + (p * TAU).sin() * w * 0.04 * (0.5 + bend);
             let y = y0 + h * (1.05 - 0.95 * p) + (p * TAU * 0.5).sin() * h * 0.05;
             (x, y)
         })
@@ -1059,12 +1194,25 @@ struct Spots {
 /// its answer), so its picture takes all the room above the name.
 fn product_spots(ui: &Ui, i: &Item, r: Rect) -> Spots {
     let w = r.w - 2 * SIDE;
-    // The name whole on one line, a size smaller if it must be, never broken mid-name.
-    let size = if ui.width(Size::Title, &i.title) <= w || ui.width(Size::Lead, &i.title) > w {
-        Size::Title
-    } else {
-        Size::Lead
+    // The name as large as it fits in two lines with every word whole; never cut.
+    let whole = |s: Size| {
+        let rows = ui.wrap(s, &i.title, w);
+        rows.len() <= 2
+            && rows
+                .iter()
+                .all(|r| !r.ends_with('…') && ui.width(s, r) <= w)
     };
+    // One line reads best, so a size smaller on one line beats a split name.
+    let one = |s: Size| ui.width(s, &i.title) <= w;
+    let size = [Size::Title, Size::Lead]
+        .into_iter()
+        .find(|s| one(*s))
+        .or_else(|| {
+            [Size::Title, Size::Lead, Size::Body]
+                .into_iter()
+                .find(|s| whole(*s))
+        })
+        .unwrap_or(Size::Body);
     let title = ui.wrap(size, &i.title, w);
     let rows = title.len().min(2);
     let last_w = title
