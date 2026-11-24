@@ -1,0 +1,58 @@
+#!/bin/sh
+# Testing only. Starts (or restarts, replaying the morning from the beginning) a hub and a
+# phone paired with it. With hardware acceleration the phone is the real app in Android's
+# emulator, shown on port 6080; otherwise it is Fabric's own browser screen on port 8080,
+# drawn by the same device code the app uses.
+set -eu
+[ -e /dev/kvm ] && sudo chmod 666 /dev/kvm
+root=$(cd "$(dirname "$0")/../.." && pwd)
+bin=$root/target/debug
+work=$root/target/codespace
+pkill -f fabric-demo-hub || true
+pkill -f fabric-device || true
+[ -f "$work/nginx.pid" ] && kill "$(cat "$work/nginx.pid")" 2>/dev/null || true
+rm -rf "$work" && mkdir -p "$work"
+"$bin/fabric-keys" hub "$work/keys" >/dev/null
+FABRIC_KEYS=$work/keys FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=morning FABRIC_OFFLINE=1 \
+    setsid "$bin/fabric-demo-hub" >"$work/hub.log" 2>&1 </dev/null &
+sleep 1
+
+if [ ! -w /dev/kvm ] || [ ! -f "$HOME/android-sdk/fabric.apk" ]; then
+    "$bin/fabric-keys" pair "$work/keys" phone >/dev/null
+    FABRIC_KEYS=$work/keys/devices/phone FABRIC_KIND=phone FABRIC_SIM=127.0.0.1:7880 \
+        setsid "$bin/fabric-device" >"$work/phone.log" 2>&1 </dev/null &
+    # The browser screen answers only to its own address, so a small local relay passes
+    # the Codespace's forwarded web address on to it as that address.
+    sed -e "s|WORK|$work|g" -e "s|CODESPACE|${CODESPACE_NAME:-none}|g" "$(dirname "$0")/nginx.conf" >"$work/nginx.conf"
+    /usr/sbin/nginx -q -c "$work/nginx.conf" -p "$work"
+    echo "Fabric is running. Open the PORTS tab and click the globe next to port 8080."
+    exit 0
+fi
+
+sdk=$HOME/android-sdk
+export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
+if ! adb devices | grep -q emulator; then
+    DISPLAY=:1 setsid emulator -avd fabric -no-audio -no-boot-anim -no-snapshot-save \
+        >"$work/emulator.log" 2>&1 </dev/null &
+fi
+echo "Starting the pretend phone (about a minute)..."
+adb wait-for-device
+until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+adb install -r "$sdk/fabric.apk" >/dev/null
+adb shell pm clear dev.fabric.phone >/dev/null # forget the hub from any earlier start
+adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity >/dev/null
+sleep 5
+# Pair the way a person does: the hub's address, then a one-time code (10.0.2.2 is this
+# machine as the emulator sees it).
+for _ in 1 2 3; do
+    code=$("$bin/fabric-keys" invite "$work/keys" phone | awk '{print $NF}')
+    adb shell input text "10.0.2.2%s$code" && adb shell input keyevent 66
+    sleep 10
+    if grep -q "device joined: phone" "$work/hub.log"; then
+        echo "Fabric is running. Open the PORTS tab and click the globe next to port 6080."
+        exit 0
+    fi
+    adb shell input keyevent $(printf '67 %.0s' $(seq 30)) # clear the field, try again
+done
+echo "The phone did not connect. Run testing/codespace/start.sh to try again."
+exit 1

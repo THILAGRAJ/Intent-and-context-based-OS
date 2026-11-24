@@ -1,0 +1,21 @@
+// Testing only: a free GitHub Codespace where Fabric's phone can be tried in a browser tab.
+// It does not change Fabric. Everything it runs lives in testing/codespace/.
+{
+  "name": "Try Fabric's phone",
+  "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
+  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  "features": {
+    // A desktop shown in the browser (noVNC), where the Android emulator's window appears.
+    "ghcr.io/devcontainers/features/desktop-lite:1": { "password": "noPassword", "webPort": "6080" }
+  },
+  // Android's emulator needs the cloud machine's hardware acceleration (/dev/kvm). Privileged
+  // passes it through when the machine has it, and still starts when it does not.
+  "privileged": true,
+  "postCreateCommand": "testing/codespace/setup.sh",
+  "postAttachCommand": "testing/codespace/start.sh",
+  "forwardPorts": [6080, 8080],
+  "portsAttributes": {
+    "6080": { "label": "Fabric phone (Android emulator)", "onAutoForward": "openBrowser" },
+    "8080": { "label": "Fabric phone (browser screen)", "onAutoForward": "openBrowser" }
+  }
+}
