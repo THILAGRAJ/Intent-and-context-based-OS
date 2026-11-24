@@ -318,6 +318,7 @@ pub fn to_link_calm(
                 .map(String::from)
                 .collect(),
             heat: crate::scene::heat(t, m, leader, now),
+            app: t.app.into(),
         }
     };
     Screen {

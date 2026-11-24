@@ -51,6 +51,9 @@ pub struct Item {
     /// How urgent it is now, 0 to 100. It changes every second and is drawn in place
     /// (glow, warmth, weight), without moving anything.
     pub heat: u8,
+    /// The app it comes from, as people know it ("Ride", "Shop"), so a screen can say
+    /// which app each part of the scene belongs to.
+    pub app: String,
 }
 
 /// How much of the screen an activity holds now: its level, set by the hub's scheduler.
@@ -156,6 +159,7 @@ impl Enc {
         self.str(&i.image);
         self.strs(&i.pieces);
         self.u8(i.heat);
+        self.str(&i.app);
     }
     fn bytes(&mut self, b: &[u8]) {
         self.u32(b.len() as u32);
@@ -217,6 +221,7 @@ impl Dec<'_> {
             image: self.str()?,
             pieces: self.strs()?,
             heat: self.u8()?,
+            app: self.str()?,
         })
     }
     fn bytes(&mut self) -> io::Result<Vec<u8>> {

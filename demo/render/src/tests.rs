@@ -225,14 +225,15 @@ fn phone_paints_one_scene_led_by_the_stage() {
                 .unwrap_or_else(|| panic!("{input} at scale {scale}"))
                 .clone()
         };
-        // The stage leads at the top with the most space; the others float below it.
+        // What is on its way is a glance at the top, the stage takes the most space under
+        // it, and the others are passages below.
         let area = |id: &str| {
             let h = at(&format!("touch:{id}"));
             h.w * h.h
         };
         assert!(area("shoe") > area("ride") && area("ride") > area("arun"));
-        assert!(at("touch:shoe").y < at("touch:ride").y);
-        assert!(at("touch:ride").y < at("touch:arun").y);
+        assert!(at("touch:ride").y < at("touch:shoe").y);
+        assert!(at("touch:shoe").y < at("touch:arun").y);
         // Each keeps its actions where it sits, and Ask is always there.
         at("act:ride:Share trip");
         at("act:arun:Yes");
@@ -260,19 +261,16 @@ fn activities_without_a_share_stay_hidden() {
 }
 
 #[test]
-fn the_others_share_the_space_under_the_stage_as_a_mosaic() {
+fn the_scene_is_composed_like_the_sample_designs() {
     let placed = scene::layout(&shaped(), 360, 760);
     let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
     assert_eq!(placed[0].0, "shoe", "the stage comes first");
-    let area = |id: &str| r(id).w * r(id).h;
-    assert!(area("shoe") > area("ride"));
-    // The first of the others takes a column; the next ones share the rest of the width,
-    // one above the other, each with an area that follows its share.
-    assert_eq!(r("ride").y, r("reel").y, "side by side");
-    assert_eq!(r("reel").x, r("arun").x, "one above the other");
+    // The ride on its way is a glance across the top, the stage under it with the most
+    // space, then the others in the hub's order, and background audio by the orb.
+    assert!(r("ride").y < r("shoe").y && r("ride").h < r("shoe").h);
+    assert!(r("shoe").y + r("shoe").h <= r("reel").y);
     assert!(r("reel").y < r("arun").y);
-    assert!(area("ride") > area("arun") && area("arun") > area("reel"));
-    assert!(r("music").y > 640 && r("music").h < 40);
+    assert!(r("music").y > 680 && r("music").h < 40);
     for (i, a) in &placed {
         assert!(
             a.x >= 0 && a.y >= 0 && a.x + a.w <= 360 && a.y + a.h <= 760,
@@ -287,25 +285,43 @@ fn the_others_share_the_space_under_the_stage_as_a_mosaic() {
 }
 
 #[test]
-fn a_growing_share_moves_only_the_edge_it_shares() {
-    // The ride's share rises; the others keep their order and side, only giving way.
+fn a_rising_activity_grows_in_place() {
+    // The reel rises a level: it grows where it is, the ones under it give way, and
+    // nothing above it moves.
     let s = shaped();
     let mut grown = shaped();
-    grown.rest[0].share = 40;
+    grown.rest[1].role = Role::Large as u8;
     let (a, b) = (scene::layout(&s, 360, 760), scene::layout(&grown, 360, 760));
     let ids = |v: &[(String, scene::Rect)]| v.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&a), ids(&b), "nobody changes place");
     let r = |v: &[(String, scene::Rect)], id: &str| v.iter().find(|p| p.0 == id).unwrap().1;
-    assert!(r(&b, "ride").w > r(&a, "ride").w, "the ride widens");
-    assert_eq!(r(&a, "ride").x, r(&b, "ride").x);
-    for id in ["reel", "arun"] {
-        let (x, y) = (r(&a, id), r(&b, id));
-        assert_eq!(
-            (x.x + x.w, x.y < r(&a, "arun").y + 1),
-            (y.x + y.w, y.y < r(&b, "arun").y + 1),
-            "{id} keeps its side"
-        );
-    }
+    assert!(r(&b, "reel").h > r(&a, "reel").h, "the reel grows");
+    assert_eq!(r(&a, "ride"), r(&b, "ride"));
+    assert!(r(&b, "arun").y >= r(&a, "arun").y);
+}
+
+#[test]
+fn two_things_on_their_way_share_the_top() {
+    // An order on a clock and a ride sit side by side, the ride's minutes at the right,
+    // as the sample designs put "Shoes in your bag" beside "8 min".
+    let mut s = shaped();
+    let shoe = s.leader.clone();
+    s.leader = s.rest.remove(2);
+    s.leader.role = Role::Lead as u8;
+    s.leader.share = 40;
+    s.rest.push(Item {
+        role: Role::Small as u8,
+        share: 10,
+        deadline_in: Some(300),
+        ..shoe
+    });
+    let places = scene::layout(&s, 360, 760);
+    let r = |id: &str| places.iter().find(|(i, _)| i == id).unwrap().1;
+    assert_eq!(r("ride").y, r("shoe").y, "side by side");
+    assert!(r("shoe").x < r("ride").x, "the ride on the right");
+    let mut cv = Canvas::new(360, 760);
+    let hits = draw(&mut cv, "phone", &s, "");
+    assert!(hits.iter().any(|h| h.input == "act:shoe:Buy"));
 }
 
 #[test]
@@ -317,7 +333,12 @@ fn what_the_stage_features_joins_it() {
     s.rest[1].note = "The shoe in this video.".into();
     s.rest[1].actions = vec!["Buy".into()];
     let placed = scene::layout(&s, 360, 760);
-    assert_eq!(placed[1].0, "reel", "right under the stage");
+    let r = |id: &str| placed.iter().find(|(i, _)| i == id).unwrap().1;
+    assert_eq!(
+        r("reel").y,
+        r("reel2").y + r("reel2").h,
+        "right under the stage"
+    );
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");
     assert!(hits.iter().any(|h| h.input == "act:reel:Buy"));
@@ -368,43 +389,6 @@ fn drawing_scales_with_the_panel() {
     assert!(
         bright(&three) > 5 * bright(&one),
         "text is drawn at full density"
-    );
-}
-
-#[test]
-fn activities_never_line_up_as_a_list() {
-    // Four activities under a leader: they must not all start at one edge with one width,
-    // as rows of a list would.
-    let mut s = shaped();
-    s.rest[1].role = Role::Small as u8;
-    s.rest[1].image = "runner".into();
-    s.rest[1].pieces = vec!["video".into(), "title".into()];
-    s.rest.push(Item {
-        id: "feed".into(),
-        title: "Run Club".into(),
-        form: "social".into(),
-        lines: vec!["Neha ran 10K".into()],
-        pieces: vec!["faces".into(), "title".into()],
-        share: 10,
-        role: Role::Small as u8,
-        depth: 4,
-        ..Item::default()
-    });
-    let places = crate::scene::layout(&s, 360, 760);
-    let others: Vec<_> = places
-        .iter()
-        .filter(|(id, _)| id != "shoe" && id != "music")
-        .map(|(_, r)| (r.x, r.w))
-        .collect();
-    assert!(others.len() >= 3, "{places:?}");
-    let first = others[0];
-    assert!(
-        others.iter().any(|o| *o != first),
-        "every activity in the same full-width row: {places:?}"
-    );
-    assert!(
-        others.iter().any(|(x, _)| *x > 0),
-        "something sits off the left edge: {places:?}"
     );
 }
 
