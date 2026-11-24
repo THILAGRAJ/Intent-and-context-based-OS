@@ -440,8 +440,8 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
             .find(|h| h.input == a)
             .unwrap_or_else(|| panic!("{a} in {r:?}"));
         assert!(
-            r.x <= h.x && h.x + h.w <= r.x + r.w + 10,
-            "{a} inside its place"
+            r.x <= h.x && h.x + h.w <= r.x + r.w + 10 && r.y <= h.y && h.y + h.h <= r.y + r.h + 10,
+            "{a} inside its place: {h:?} in {r:?}"
         );
     }
     let lit = (r.y..r.y + r.h)
