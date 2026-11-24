@@ -376,20 +376,15 @@ mod actions {
     }
 
     #[test]
-    fn actions_without_effect_run_at_once_and_undo_restores() {
+    fn actions_without_effect_run_at_once_and_offer_no_undo() {
+        // Playing or reading changes nothing, so there is nothing to undo.
         let (c, mut m) = (catalog(), opening("cab-ride", NOW));
         assert!(act(&mut m, &c, ask("tv"), "act:reel:Play", NOW));
         assert!(task(&m, CONFIRM).is_none(), "playing needs no question");
-        assert_eq!(task(&m, "reel").unwrap().title, "Done: Play");
-        assert!(act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 10));
         let reel = task(&m, "reel").unwrap();
-        assert_eq!(reel.title, "10K pacing");
-        assert_eq!(reel.actions, ["Play"]);
-        assert!(m.timeline[0].undone);
-        assert!(
-            !act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 11),
-            "undo once"
-        );
+        assert_eq!(reel.title, "Done: Play");
+        assert!(reel.actions.is_empty(), "no Undo: {:?}", reel.actions);
+        assert!(!act(&mut m, &c, ask("tv"), "act:reel:Undo", NOW + 10));
     }
 
     #[test]
