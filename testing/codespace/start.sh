@@ -23,7 +23,7 @@ if [ ! -w /dev/kvm ] || [ ! -f "$HOME/android-sdk/fabric.apk" ]; then
         setsid "$bin/fabric-device" >"$work/phone.log" 2>&1 </dev/null &
     # The browser screen answers only to its own address, so a small local relay passes
     # the Codespace's forwarded web address on to it as that address.
-    sed "s|WORK|$work|g" "$(dirname "$0")/nginx.conf" >"$work/nginx.conf"
+    sed -e "s|WORK|$work|g" -e "s|CODESPACE|${CODESPACE_NAME:-none}|g" "$(dirname "$0")/nginx.conf" >"$work/nginx.conf"
     /usr/sbin/nginx -q -c "$work/nginx.conf" -p "$work"
     echo "Fabric is running. Open the PORTS tab and click the globe next to port 8080."
     exit 0
