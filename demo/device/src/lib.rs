@@ -139,7 +139,8 @@ pub struct App {
     morph: Option<Morph>,
     /// Pictures received from the hub, by name.
     images: Images,
-    /// Whether to draw costly effects; turned off if frames take too long here.
+    /// Whether to draw costly effects while things move; turned off if moving frames take
+    /// too long here. A still screen always draws them.
     effects: bool,
     /// Slow frames in a row.
     slow: u32,
@@ -214,7 +215,8 @@ impl App {
     }
 
     /// How long the last frame took to draw. A device that keeps falling behind drops
-    /// glow and blur and keeps the same scene, so weaker hardware stays smooth.
+    /// glow and blur while things move, so weaker hardware stays smooth; each screen
+    /// still settles with its full light and depth.
     pub fn pace(&mut self, took: Duration) {
         if !self.effects || self.morph.is_none() && self.transition.is_none() {
             return;
@@ -226,7 +228,7 @@ impl App {
         }
     }
 
-    /// Whether costly effects are still on.
+    /// Whether costly effects are still drawn while things move.
     pub fn effects(&self) -> bool {
         self.effects
     }
@@ -449,7 +451,13 @@ impl App {
         let stage = fabric_render::scene::stage(s).clone();
         let mut ui = Ui::new(&mut self.frame, self.scale);
         ui.images = Some(&self.images);
-        ui.effects = self.effects;
+        // A still screen always has its full light and depth; only frames in motion on a
+        // device that falls behind go without them.
+        let moving = self
+            .morph
+            .as_ref()
+            .is_some_and(|m| now.saturating_duration_since(m.start) < MORPH);
+        ui.effects = self.effects || !moving;
         self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &self.typed);
     }
 

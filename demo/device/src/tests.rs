@@ -335,9 +335,20 @@ fn a_device_that_falls_behind_drops_costly_effects() {
     for _ in 0..SLOW_RUN {
         app.pace(SLOW_FRAME * 2);
     }
-    assert!(!app.effects(), "glow and blur off, same scene");
+    assert!(!app.effects(), "glow and blur off while moving, same scene");
     settle(&mut app);
     assert!(app.hits.iter().any(|h| h.input == "touch:ride"));
+    // Once still, the screen has its full light again: the same frame as a device that
+    // never fell behind.
+    let mut quick = App::new("phone".into());
+    quick.on_msg(screen("shoe"));
+    settle(&mut quick);
+    app.redraw();
+    quick.redraw();
+    assert!(
+        app.frame == quick.frame,
+        "a settled screen keeps its light and depth"
+    );
 }
 
 #[test]
