@@ -23,8 +23,8 @@ use crate::{AMBER, ASK, DIM, FG, Hit, countdown};
 use fabric_link::{Item, Role, Screen};
 use std::f32::consts::TAU;
 
-/// The scene's base: a deep, slightly blue dark.
-pub const BASE: u32 = 0x0a0c11;
+/// The scene's base: a deep navy, lifted so the leader's light can fill it.
+pub const BASE: u32 = 0x131824;
 const LINK: u32 = 0x8cc4ff;
 const NOTE: u32 = 0x9fb8d8;
 const ROUTE: u32 = 0x9fc8ff;
@@ -297,7 +297,8 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
             Rect {
                 x: 0,
                 y: bottom + (BOTTOM - AMBIENT_H) / 2,
-                w: w - 2 * ORB as i32 - SIDE,
+                // Room is left beside the orb for how many more are waiting.
+                w: w - 2 * ORB as i32 - SIDE - 110,
                 h: AMBIENT_H,
             },
         ));
@@ -312,9 +313,16 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Rect)> {
 
 /// Draw the scene with activities at the given places: the leader's visual behind
 /// everything, the other activities' pieces on it, what changed at the top and Ask below.
-/// `stage` is the activity whose visual fills the background. Returns the touchable
+/// `stage` is the activity whose visual fills the background; `hidden` counts the
+/// activities not shown. Returns the touchable
 /// regions.
-pub fn paint(ui: &mut Ui, placed: &[(&Item, Rect)], stage: Option<&Item>, typed: &str) -> Vec<Hit> {
+pub fn paint(
+    ui: &mut Ui,
+    placed: &[(&Item, Rect)],
+    stage: Option<&Item>,
+    hidden: usize,
+    typed: &str,
+) -> Vec<Hit> {
     let mut hits = vec![];
     ui.cv.px.fill(BASE);
     let stage_rect = stage.and_then(|st| placed.iter().find(|(i, _)| i.id == st.id).map(|p| p.1));
@@ -359,6 +367,14 @@ pub fn paint(ui: &mut Ui, placed: &[(&Item, Rect)], stage: Option<&Item>, typed:
         }
         ui.cv.clip = None;
     }
+    if hidden > 0 && typed.is_empty() {
+        // Nothing goes missing silently: what is not shown is counted, quietly.
+        let more = format!("{hidden} more waiting");
+        let mw = ui.width(Size::Small, &more);
+        let y = ui.h - BOTTOM / 2 - ui.lh(Size::Small) / 2;
+        let x = ui.w - SIDE - 2 * ORB as i32 - 8 - mw;
+        ui.text(Size::Small, x, y, &more, DIM, 200);
+    }
     ask(ui, typed, &mut hits);
     hits
 }
@@ -371,7 +387,8 @@ pub fn handheld(ui: &mut Ui, s: &Screen, typed: &str) -> Vec<Hit> {
         .iter()
         .filter_map(|(id, r)| all.iter().find(|i| &i.id == id).map(|i| (*i, *r)))
         .collect();
-    paint(ui, &placed, Some(stage_of(s)), typed)
+    let hidden = all.len() - placed.len() + s.held as usize;
+    paint(ui, &placed, Some(stage_of(s)), hidden, typed)
 }
 
 /// The stage of a screen, for a device that animates between scenes.
@@ -482,26 +499,41 @@ fn backdrop(ui: &mut Ui, st: &Item, r: Rect, full: i32) {
     let (cw, ch) = (ui.cv.w, ui.cv.h);
     ui.cv.fill_rect(0, below, cw, ch - below, BASE, 150);
     // The room stays lit in the leader's colour, as the sample designs light it.
-    ui.glow(w * 0.3, h * 0.55, w * 1.3, st.light, a(40));
+    ui.glow(w * 0.3, h * 0.55, w * 1.3, st.light, a(70));
+    ui.glow(w * 0.8, h * 0.2, w * 0.9, st.light, a(40));
     if st.form == "trip" {
         // The map stays faintly under everything while the ride is on.
         streets(ui, st, 0.0, (r.y + r.h) as f32, w, h, a(10));
     }
 }
 
-/// A street grid drawn from the trip's id, so it stays the same frame to frame.
+/// Streets drawn from the trip's id, so they stay the same frame to frame. Each one
+/// bends gently, as real streets do, so the map never reads as a grid.
 fn streets(ui: &mut Ui, i: &Item, x0: f32, y0: f32, w: f32, h: f32, a: u32) {
     let mut s = Seed::new(&i.id);
-    let rows = 9;
-    for k in 0..rows {
-        let y = y0 + h * (k as f32 + s.next()) / rows as f32;
-        let tilt = (s.next() - 0.5) * 60.0;
-        ui.line(x0, y, x0 + w, y + tilt, 1.0 + s.next() * 4.0, FG, a);
+    let street = |ui: &mut Ui, s: &mut Seed, across: bool, at: f32| {
+        let (tilt, bend, phase) = ((s.next() - 0.5) * 0.25, (s.next() - 0.5) * 0.12, s.next());
+        let thick = 1.0 + s.next() * 4.0;
+        let pts: Vec<(f32, f32)> = (0..=12)
+            .map(|k| {
+                let p = k as f32 / 12.0;
+                let off = tilt * p + bend * ((p + phase) * TAU * 0.5).sin();
+                if across {
+                    (x0 + w * p, y0 + h * (at + off * w / h))
+                } else {
+                    (x0 + w * (at + off * h / w), y0 + h * p)
+                }
+            })
+            .collect();
+        ui.curve(&pts, thick, FG, a);
+    };
+    for k in 0..9 {
+        let at = (k as f32 + s.next()) / 9.0;
+        street(ui, &mut s, true, at);
     }
     for k in 0..6 {
-        let x = x0 + w * (k as f32 + s.next()) / 6.0;
-        let tilt = (s.next() - 0.5) * 80.0;
-        ui.line(x, y0, x + tilt, y0 + h, 1.0 + s.next() * 4.0, FG, a);
+        let at = (k as f32 + s.next()) / 6.0;
+        street(ui, &mut s, false, at);
     }
 }
 
