@@ -48,6 +48,10 @@ const STAGE_MIN: i32 = 240;
 const MIN_PIECE: i32 = 120;
 /// The least of the screen the activity in focus keeps.
 const LEAD_LEAST: f32 = 0.32;
+/// The least height of the leader's words room.
+const LEAD_ROOM: i32 = 210;
+/// Room above the leader's words for which app it is and why.
+const LEAD_HEAD: i32 = 26;
 
 /// Where an activity sits, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,8 +163,8 @@ fn home(id: &str) -> f32 {
 /// As shares change, pieces swell and give way in place. See [`crate::shape`].
 /// For tests: where an activity's words go inside its piece.
 #[cfg(test)]
-pub fn words_in(p: &Shape) -> Rect {
-    words_room(p, false)
+pub fn words_in(p: &Shape, i: &Item) -> Rect {
+    words_room(p, i, false)
 }
 
 pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
@@ -258,41 +262,27 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
             None => break a,
         }
     };
-    // Where each would like to sit: the leader high, a little off centre; the others
-    // around it, the first ones nearest, each on the side it tends to live on.
-    let (cx, cy) = (
-        room.x as f32 + room.w as f32 * 0.5,
-        room.y as f32 + room.h as f32 * 0.55,
-    );
-    let (rx, ry) = (room.w as f32 * 0.42, room.h as f32 * 0.42);
-    // The leader where the eye lands for what it is: a picture or words high, a video or
-    // a route nearer the middle, nudged by the activity itself so no two look alike.
-    let high = match stage.form.as_str() {
+    // Where each would like to sit is chosen for how the whole screen will look: a few
+    // ways of placing the leader and turning the others round it are each sketched, and
+    // the one that reads best wins (see [`beauty`]). Nothing is a fixed spot: what wins
+    // depends on what is shown and how much each matters.
+    let lead_eye = match stage.form.as_str() {
         "media" | "trip" => 0.42,
-        _ => 0.2,
+        _ => 0.3,
     };
-    let lead_at = (
-        room.x as f32 + room.w as f32 * (0.3 + 0.4 * home(st)),
-        room.y as f32 + room.h as f32 * (high + 0.12 * home(&stage.title)),
-    );
-    let n = kept.len().max(1) as f32;
-    let mut wants = vec![shape::Want {
-        at: lead_at,
-        area: areas[0],
-    }];
-    for (k, i) in kept.iter().enumerate() {
-        // Spread round the lower part of the screen from the leader's side, each at its
-        // own angle; nearer ones sit closer in.
-        let jitter = (home(&i.id) - 0.5) * 0.5 / n;
-        let turn = 0.06 + 0.88 * ((k as f32 + 0.5) / n + jitter).clamp(0.0, 1.0);
-        let a = std::f32::consts::PI * turn;
-        let close = if k == 0 { 0.7 } else { 1.0 };
-        wants.push(shape::Want {
-            at: (cx + rx * close * a.cos(), cy + ry * close * a.sin()),
-            area: areas[k + 1],
-        });
+    let shown: Vec<&Item> = std::iter::once(stage).chain(kept.iter().copied()).collect();
+    let mut best: Option<(f32, Vec<Shape>)> = None;
+    for (k, wants) in arrangements(room, st, &kept, &areas)
+        .into_iter()
+        .enumerate()
+    {
+        let cells = shape::settle(room, &wants);
+        let score = beauty(room, &cells, &shown, lead_eye) + 0.03 * home(&format!("{st}{k}"));
+        if best.as_ref().is_none_or(|(b, _)| score > *b) {
+            best = Some((score, cells));
+        }
     }
-    let pieces = shape::share(room, &wants);
+    let pieces = shape::flow(room, &best.map(|(_, c)| c).unwrap_or_default());
     let mut out: Vec<(String, Shape)> = std::iter::once(stage.id.clone())
         .chain(kept.iter().map(|i| i.id.clone()))
         .zip(pieces)
@@ -313,6 +303,96 @@ pub fn layout(s: &Screen, w: i32, h: i32) -> Vec<(String, Shape)> {
         ));
     }
     out
+}
+
+/// Ways the shown activities could sit: the leader at one of a few spots across the
+/// screen, the others spread round the room's middle on the far side from it, turning
+/// either way, the first of them (what the leader is about, a question waiting) next to it.
+fn arrangements(room: Rect, st: &str, kept: &[&Item], areas: &[f32]) -> Vec<Vec<shape::Want>> {
+    let (cx, cy) = (
+        room.x as f32 + room.w as f32 * 0.5,
+        room.y as f32 + room.h as f32 * 0.5,
+    );
+    let (rx, ry) = (room.w as f32 * 0.34, room.h as f32 * 0.36);
+    let n = kept.len().max(1) as f32;
+    let mut out = vec![];
+    for fy in [0.2, 0.38, 0.56] {
+        for fx in [0.28, 0.5, 0.72] {
+            for turn in [1.0f32, -1.0] {
+                let lead = (
+                    room.x as f32 + room.w as f32 * fx,
+                    room.y as f32 + room.h as f32 * fy,
+                );
+                let from = (lead.1 - cy).atan2(lead.0 - cx);
+                let mut wants = vec![shape::Want {
+                    at: lead,
+                    area: areas[0],
+                }];
+                for (k, i) in kept.iter().enumerate() {
+                    let jitter = (home(&format!("{st}{}", i.id)) - 0.5) * 0.4 / n;
+                    let a = from
+                        + turn
+                            * std::f32::consts::PI
+                            * (0.45 + 1.1 * ((k as f32 + 0.5) / n + jitter).clamp(0.0, 1.0));
+                    wants.push(shape::Want {
+                        at: (cx + rx * a.cos(), cy + ry * a.sin()),
+                        area: areas[k + 1],
+                    });
+                }
+                out.push(wants);
+            }
+        }
+    }
+    out
+}
+
+/// How well an arrangement reads, higher is better. Each piece should be a rounded,
+/// open shape with room for its words (no slivers, no bands or columns), what is seen
+/// (words and pictures) should sit balanced about the middle, not piled to one side, and the
+/// leader should sit where the eye lands for what it is. `items` are the activities the
+/// cells are for, leader first; `eye` is the leader's best height, as a part of the room.
+fn beauty(room: Rect, cells: &[Shape], items: &[&Item], eye: f32) -> f32 {
+    let mut score = 0.0;
+    let (mut mx, mut my, mut mass) = (0.0f32, 0.0f32, 0.0f32);
+    for (k, c) in cells.iter().enumerate() {
+        if c.is_empty() {
+            return f32::MIN;
+        }
+        let b = c.bounds();
+        // Round and open, not long and thin; and never a band across the whole screen
+        // or a column down it, which would stack the screen into rows.
+        let squat = b.w.min(b.h) as f32 / b.w.max(b.h).max(1) as f32;
+        score += squat.sqrt() * 0.8;
+        if b.w as f32 > room.w as f32 * 0.86 || b.h as f32 > room.h as f32 * 0.86 {
+            score -= 1.5;
+        }
+        // Room for its words: a piece that cannot hold its essentials costs a lot.
+        let Some(item) = items.get(k) else {
+            continue;
+        };
+        let r = words_room(c, item, k == 0);
+        if k > 0 && (r.h < fit::least(item, r.w) || r.w < MIN_PIECE) {
+            score -= 3.0;
+        }
+        // The leader's picture and name want a full, tall room to stand in.
+        if k == 0 {
+            score += (r.h as f32 / (LEAD_ROOM as f32 * 1.6)).min(1.0) * 0.8;
+        }
+        // Where the words and pictures will be seen, the leader's counting most.
+        let ink = (r.w * r.h) as f32 * if k == 0 { 1.5 } else { 1.0 };
+        mx += (r.x as f32 + r.w as f32 / 2.0) * ink;
+        my += (r.y as f32 + r.h as f32 / 2.0) * ink;
+        mass += ink;
+    }
+    let n = cells.len() as f32;
+    score /= n;
+    let (gx, gy) = (mx / mass.max(1.0), my / mass.max(1.0));
+    let off_x = (gx - (room.x as f32 + room.w as f32 / 2.0)) / room.w as f32;
+    let off_y = (gy - (room.y as f32 + room.h as f32 / 2.0)) / room.h as f32;
+    score -= off_x.abs() * 4.0 + off_y.abs() * 2.0;
+    let (_, ly) = cells[0].centre();
+    score -= ((ly - room.y as f32) / room.h as f32 - eye).abs() * 1.5;
+    score
 }
 
 /// Draw the scene with activities at the given places: the leader's visual behind
@@ -361,7 +441,7 @@ pub fn paint(
     let stage_piece = stage.and_then(|st| placed.iter().find(|(i, _)| i.id == st.id));
     if let (Some(st), Some((_, p))) = (stage, stage_piece) {
         let full = ui.h * 3 / 5;
-        backdrop(ui, st, words_room(p, true), full);
+        backdrop(ui, st, words_room(p, st, true), full);
     }
     // Depth: the biggest activity is in front, sharp and bright; the others sit behind it,
     // softer and quieter the smaller they are. Depth follows size, so as pieces swell and
@@ -388,7 +468,7 @@ pub fn paint(
     let k = ui.s;
     for (item, piece, front) in order {
         let level = role(item, st);
-        let r = words_room(piece, level == Role::Lead);
+        let r = words_room(piece, item, level == Role::Lead);
         if r.h < 6 || r.w < 6 {
             continue;
         }
@@ -403,7 +483,10 @@ pub fn paint(
             y: piece.y,
             rows: piece.rows.clone(),
         };
-        ui.cv.mask = Some(mask.clone());
+        // The leader is the front layer: nothing is drawn over it, so it is not cut to its
+        // piece, and its button or picture never shows a border's curve through it. The
+        // ones behind keep to their pieces.
+        ui.cv.mask = (level != Role::Lead).then(|| mask.clone());
         ui.edge = (level != Role::Lead && level != Role::Ambient).then(|| piece.clone());
         hits.insert(0, touch(item, r));
         ui.focus = 200 + (55.0 * front) as u32;
@@ -494,15 +577,43 @@ fn tint(ui: &mut Ui, placed: &[(&Item, Shape)], st: &str) {
     }
 }
 
-/// Where an activity's words and pictures go inside its piece: the largest upright room
-/// in it, wide enough for whole lines; the leader's a little wider still.
-fn words_room(p: &Shape, lead: bool) -> Rect {
-    // The widest room that is also tall enough for a few lines; a narrow piece settles
-    // for narrower lines rather than none.
-    [if lead { 240 } else { 170 }, 140, 110]
+/// Where an activity's words and pictures go inside its piece: an upright room in it, wide
+/// enough for whole lines (the leader's a little wider still) and tall enough for what
+/// it must say at that width: its name, what it is, its answers.
+fn words_room(p: &Shape, i: &Item, lead: bool) -> Rect {
+    if lead {
+        // The leader's picture and name stand in the fullest room its piece has.
+        let best = [240, 200]
+            .into_iter()
+            .map(|w| p.inner_at_least(w, LEAD_ROOM))
+            .max_by_key(|r| r.w * r.h)
+            .filter(|r| r.h > 0);
+        if let Some(r) = best {
+            return r;
+        }
+    }
+    let widths = [if lead { 240 } else { 170 }, 140, 110];
+    // The leader's words are laid out from both ends of its room (name in the middle,
+    // its answer at the foot), so it needs a fuller room than the others' essentials.
+    let least = |w: i32| {
+        if lead {
+            LEAD_ROOM
+        } else {
+            fit::least(i, w).max(96)
+        }
+    };
+    // The widest room its essentials fit in; failing that, the widest that holds a few
+    // lines; a narrow piece settles for narrower lines rather than none.
+    widths
         .into_iter()
-        .map(|w| p.inner_at_least(w, 96))
-        .find(|r| r.h >= 96)
+        .map(|w| p.inner_at_least(w, least(w)))
+        .find(|r| r.h > 0)
+        .or_else(|| {
+            widths
+                .into_iter()
+                .map(|w| p.inner_at_least(w, 96))
+                .find(|r| r.h >= 96)
+        })
         .unwrap_or_else(|| p.inner(90))
 }
 
@@ -515,10 +626,10 @@ fn draw_item(ui: &mut Ui, item: &Item, r: Rect, level: Role, why: &str, hits: &m
             if explains(item, why) {
                 head = format!("{head} · {why}");
             }
-            app_line_text(ui, item, SIDE, r.y + 6, r.w - 2 * SIDE, &head);
+            app_line_text(ui, item, r.x + SIDE, r.y + 6, r.w - 2 * SIDE, &head);
             let words = Rect {
-                y: r.y + 26,
-                h: r.h - 26,
+                y: r.y + LEAD_HEAD,
+                h: r.h - LEAD_HEAD,
                 ..r
             };
             stage_words(ui, item, words, hits)
@@ -641,11 +752,20 @@ fn backdrop(ui: &mut Ui, st: &Item, r: Rect, full: i32) {
             }
         }
         "product" => {
-            let (cx, cy) = ((r.x + r.w / 2) as f32, (r.y + r.h / 4) as f32);
+            // The picture fills the room above the product's name.
+            let top = r.y + LEAD_HEAD;
+            let words = Rect {
+                y: top,
+                h: r.h - LEAD_HEAD,
+                ..r
+            };
+            let above = (product_spots(ui, st, words).name - 8 - top).max(24);
+            let (cx, cy) = ((r.x + r.w / 2) as f32, (top + above / 2) as f32);
             ui.glow(cx + w * 0.05, cy, w * 0.7, st.light, a(110));
             if let Some(img) = ui.image(&st.image) {
-                let iw = (r.w as f32 * 0.78) as i32;
-                let ih = (iw as u32 * img.h / img.w) as i32;
+                let iw =
+                    ((r.w as f32 * 0.78) as i32).min((above as u32 * img.w / img.h.max(1)) as i32);
+                let ih = (iw as u32 * img.h / img.w.max(1)) as i32;
                 ui.picture(
                     img,
                     cx as i32 - iw / 2 + 10,
@@ -766,7 +886,7 @@ fn big_time(ui: &mut Ui, left: u32, x: i32, y: i32, size: Size) -> i32 {
 }
 
 fn trip_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
-    let x = SIDE;
+    let x = r.x + SIDE;
     let tw = r.w * 3 / 5;
     let mut y = r.y + 8;
     let arriving = i.deadline_in.is_some_and(|d| d < 120);
@@ -835,7 +955,7 @@ fn trip_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
 }
 
 fn media_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
-    let x = SIDE;
+    let x = r.x + SIDE;
     let w = r.w - 2 * SIDE;
     if ui.image(&i.image).is_none() {
         // No frame from the app: its play mark stands in.
@@ -886,7 +1006,7 @@ fn media_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
         .first()
         .map_or(0, |a| ui.width(Size::Body, a) + 16);
     if let Some(a) = i.actions.first() {
-        link(ui, i, a, r.w - SIDE - aw + 16, y, hits);
+        link(ui, i, a, r.x + r.w - SIDE - aw + 16, y, hits);
     }
     y = lines(
         ui,
@@ -902,11 +1022,18 @@ fn media_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     note(ui, i, x, y, w, r.y + r.h);
 }
 
-fn product_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
-    let x = SIDE;
+/// Where a product's name and its foot (time left, then its answer) go in its room.
+struct Spots {
+    size: Size,
+    title: Vec<String>,
+    name: i32,
+    foot: i32,
+}
+
+/// The name sits low in the room, just above what it is and the foot (time left, then
+/// its answer), so its picture takes all the room above the name.
+fn product_spots(ui: &Ui, i: &Item, r: Rect) -> Spots {
     let w = r.w - 2 * SIDE;
-    let (price, facts) = price(i);
-    let mut y = r.y + r.h / 2 - 10;
     // The name whole on one line, a size smaller if it must be, never broken mid-name.
     let size = if ui.width(Size::Title, &i.title) <= w || ui.width(Size::Lead, &i.title) > w {
         Size::Title
@@ -914,6 +1041,40 @@ fn product_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
         Size::Lead
     };
     let title = ui.wrap(size, &i.title, w);
+    let rows = title.len().min(2);
+    let last_w = title
+        .get(rows.saturating_sub(1))
+        .map_or(0, |l| ui.width(size, l));
+    let price_below = price(i)
+        .0
+        .is_some_and(|p| last_w + 12 + ui.width(Size::Lead, &p) > w);
+    let name_h = rows as i32 * ui.lh(size) + if price_below { ui.lh(Size::Lead) } else { 0 };
+    let foot = r.y + r.h - 22 - ui.lh(Size::Lead) - ui.lh(Size::Small);
+    // What it is (weight, rating, why it is here) runs between the name and the foot.
+    let facts = 2 * ui.lh(Size::Small) + 6;
+    // The picture keeps at least two fifths of the room; what it is gives way first.
+    let name = (foot - 8 - name_h - facts)
+        .max(r.y + r.h * 2 / 5)
+        .min(foot - 8 - name_h)
+        .max(r.y);
+    Spots {
+        size,
+        title,
+        name,
+        foot,
+    }
+}
+
+fn product_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
+    let x = r.x + SIDE;
+    let w = r.w - 2 * SIDE;
+    let (price, facts) = price(i);
+    let Spots {
+        size,
+        title,
+        name: mut y,
+        foot,
+    } = product_spots(ui, i, r);
     let rows = title.len().min(2);
     for (n, l) in title.iter().take(2).enumerate() {
         let tw = ui.text(size, x, y, l, FG, 255);
@@ -936,15 +1097,14 @@ fn product_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
     y = lines(ui, Size::Small, &facts, x, y, w, r.y + r.h - 70, FG, 205);
     y = note(ui, i, x, y + 2, w, r.y + r.h - 64);
     let _ = y;
-    let by = r.y + r.h - 22 - ui.lh(Size::Lead) - ui.lh(Size::Small);
-    deadline_bar(ui, i, x, by, w);
+    deadline_bar(ui, i, x, foot, w);
     actions(ui, i, x, r.y + r.h - 10 - pill_h(ui), w, hits);
 }
 
 /// Anything without a visual of its own (an agenda, a message, a question to confirm):
 /// its words carry the stage.
 fn text_words(ui: &mut Ui, i: &Item, r: Rect, hits: &mut Vec<Hit>) {
-    let x = SIDE;
+    let x = r.x + SIDE;
     let w = r.w - 2 * SIDE;
     let mut y = r.y + 14;
     for l in ui.wrap(Size::Title, &i.title, w).iter().take(3) {

@@ -230,14 +230,12 @@ fn phone_paints_one_scene_led_by_the_stage() {
                 .unwrap_or_else(|| panic!("{input} at scale {scale}"))
                 .clone()
         };
-        // The leader takes the most room at the top; the others take what it leaves.
+        // The leader takes the most room, wherever it sits; the others take what it leaves.
         let area = |id: &str| {
             let h = at(&format!("touch:{id}"));
             h.w * h.h
         };
         assert!(area("shoe") > area("ride") && area("ride") > area("arun"));
-        assert!(at("touch:shoe").y <= at("touch:ride").y);
-        assert!(at("touch:shoe").y < at("touch:arun").y);
         // Each keeps its actions where it sits, and Ask is always there.
         at("act:ride:Share trip");
         at("act:arun:Yes");
@@ -459,7 +457,7 @@ fn every_activity_fills_its_piece_with_whole_words() {
         for (w, h) in [(360, 760), (390, 780), (600, 960)] {
             for (id, p) in pieces(s, w, h).iter().skip(1) {
                 let i = s.rest.iter().find(|i| &i.id == id).unwrap();
-                let r = scene::words_in(p);
+                let r = scene::words_in(p, i);
                 let inner = r.w - 20;
                 assert!(scene::fit_whole(i, inner, r.h - 4), "{id} cut in {r:?}");
             }
@@ -504,7 +502,7 @@ fn what_the_stage_features_joins_it() {
     assert!(
         hits.iter().any(|h| h.input == "act:reel:Buy"),
         "{:?} {:?}",
-        scene::words_in(&r("reel")),
+        scene::words_in(&r("reel"), &s.rest[1]),
         hits.iter()
             .filter(|h| h.input.contains("reel"))
             .collect::<Vec<_>>()
@@ -596,7 +594,8 @@ fn an_answer_owed_keeps_its_facts_and_both_buttons_in_a_late_place() {
         .1
         .clone();
     let piece = r.clone();
-    let r = scene::words_in(&r);
+    let asked = s.rest.iter().find(|i| i.id == "confirm").unwrap();
+    let r = scene::words_in(&r, asked);
     assert!(r.w >= 140 && r.h >= 70, "room for its words: {r:?}");
     let mut cv = Canvas::new(360, 760);
     let hits = draw(&mut cv, "phone", &s, "");

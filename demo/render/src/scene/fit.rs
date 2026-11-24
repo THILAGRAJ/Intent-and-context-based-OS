@@ -220,13 +220,12 @@ pub(super) fn plan(i: &Item, w: i32, h: i32) -> Plan {
     let text_w = w - if side { pic_w + 14 } else { 0 };
     let room_for = |top_pic: i32| h - 4 - top_pic;
     let top_min = if pic && !side { PIC_MIN + 8 } else { 0 };
-    let mut chosen = None;
-    for s in &SCALES {
-        if let Some(parts) = parts_at(i, s, text_w, room_for(top_min)) {
-            chosen = Some(parts);
-            break;
-        }
-    }
+    // Words come first: a picture above them is left out sooner than what they say.
+    let chosen = [top_min, 0].into_iter().find_map(|above| {
+        SCALES
+            .iter()
+            .find_map(|s| parts_at(i, s, text_w, room_for(above)))
+    });
     // Nothing fits whole: the smallest scale with its title cut to its rows.
     let parts = chosen.unwrap_or_else(|| {
         let s = &SCALES[3];
@@ -273,13 +272,16 @@ pub(super) fn plan(i: &Item, w: i32, h: i32) -> Plan {
 pub(super) fn least(i: &Item, w: i32) -> i32 {
     let tw = (w - 2 * SIDE).max(80);
     let s = &SCALES[SCALES.len() - 1];
-    parts_at(i, s, tw, i32::MAX / 2).map_or(lh(s.title) * 3, |parts| {
-        parts
-            .iter()
-            .filter(|p| matches!(p, Part::Kicker | Part::Title(..) | Part::Actions(..)))
-            .map(height)
-            .sum()
-    })
+    // The place's own margins: what `plan` and the drawing keep clear above and below.
+    let margins = 8;
+    margins
+        + parts_at(i, s, tw, i32::MAX / 2).map_or(lh(s.title) * 3, |parts| {
+            parts
+                .iter()
+                .filter(|p| matches!(p, Part::Kicker | Part::Title(..) | Part::Actions(..)))
+                .map(height)
+                .sum()
+        })
 }
 
 /// Draw `i` in place `r` as `p` plans it. The words are inset from the screen's edges.
