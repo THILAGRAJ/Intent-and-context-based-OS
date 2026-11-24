@@ -24,9 +24,9 @@ Fabric plays a recorded morning on the way to work: a ride, a reel with a shoe i
 
 Leave ports 6080 and 8080 set to **Private** in the PORTS tab (the default). Never make them Public: anyone with the link could then use your test phone.
 
-## Start the morning again
+## Start the morning again, with the newest Fabric
 
-Click in the terminal at the bottom, paste `testing/codespace/start.sh` and press Enter.
+Click in the terminal at the bottom, paste `testing/codespace/start.sh` and press Enter. It fetches the latest Fabric, rebuilds what changed (a minute or two after a big change), and starts the morning from the beginning. Then open the port it names from the PORTS tab.
 
 ## Stop it, and the free hours
 

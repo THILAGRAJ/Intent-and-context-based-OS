@@ -8,8 +8,15 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 bin=$root/target/debug
 work=$root/target/codespace
-pkill -f fabric-demo-hub || true
-pkill -f fabric-device || true
+# Always try the newest Fabric: fetch the latest code, then restart this script from the
+# fetched copy (sh reads a script as it runs, so it must not carry on with a changed file).
+if [ -z "${FABRIC_UPDATED:-}" ]; then
+    git -C "$root" pull -q --ff-only || echo "Could not update Fabric; using the copy already here."
+    FABRIC_UPDATED=1 exec "$0" "$@"
+fi
+cargo build -q -p fabric-demo-hub -p fabric-secure -p fabric-device --manifest-path "$root/Cargo.toml"
+pkill -x fabric-demo-hub || true
+pkill -x fabric-device || true
 [ -f "$work/nginx.pid" ] && kill "$(cat "$work/nginx.pid")" 2>/dev/null || true
 rm -rf "$work" && mkdir -p "$work"
 "$bin/fabric-keys" hub "$work/keys" >/dev/null
@@ -38,6 +45,9 @@ fi
 echo "Starting the pretend phone (about a minute)..."
 adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+curl -fsSLo "$sdk/fabric.apk" \
+    https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk ||
+    echo "Could not fetch the newest app; using the one already here."
 adb install -r "$sdk/fabric.apk" >/dev/null
 adb shell pm clear dev.fabric.phone >/dev/null # forget the hub from any earlier start
 adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity >/dev/null
