@@ -195,7 +195,19 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
     let model = ai::Ollama::from_env();
     thread::spawn(move || {
         // Telegram's local data on the hub, encrypted with a key of the hub's own.
-        let td = online.then(|| live::td::TdJson::new(&td_dir, &td_key(&vault)));
+        let td = online.then(|| {
+            // Telegram's data is the hub user's alone, before TDLib writes anything there.
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            let made = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&td_dir);
+            let locked = std::fs::set_permissions(&td_dir, std::fs::Permissions::from_mode(0o700));
+            if let Err(e) = made.and(locked) {
+                eprintln!("Telegram's folder: {e}");
+            }
+            live::td::TdJson::new(&td_dir, &td_key(&vault))
+        });
         let mut here: (Option<(f64, f64)>, u64) = (None, 0);
         loop {
             let web: &dyn live::Net = if online { &live::Curl } else { &live::Offline };

@@ -10,7 +10,7 @@
   ],
   "sign_in": {
     "question": "Connect your Telegram",
-    "help": "At my.telegram.org, open API development tools and make an app (its name must not say Telegram). Then touch here and type its api_id, a space, and its api_hash",
+    "help": "At my.telegram.org, open API development tools and make an app (its name must not say Telegram). Then touch here and type its api_id, a space, and its api_hash. Your hub becomes one of your Telegram devices: you can end it any time in Telegram, Settings, Devices",
     "parts": ["api_id", "api_hash"],
     "state": "getAuthorizationState",
     "ready": "authorizationStateReady",
