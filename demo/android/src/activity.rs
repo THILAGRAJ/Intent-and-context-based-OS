@@ -436,6 +436,10 @@ impl Display for Window {
 }
 
 extern "C" fn destroyed(a: *mut ANativeActivity) {
+    // SAFETY: Android calls this on the main thread with the live activity and its env.
+    let (env, clazz) = unsafe { ((*a).env, (*a).clazz) };
+    // SAFETY: as above; the views were made on this thread and belong to this activity.
+    crate::player::activity_gone(&unsafe { crate::jni::Jni::on(env, clazz) });
     let mut g = ACTIVITY.lock().unwrap();
     if g.as_ref().is_some_and(|Act(p)| *p == a) {
         *g = None;

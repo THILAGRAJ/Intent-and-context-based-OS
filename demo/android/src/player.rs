@@ -52,14 +52,25 @@ pub fn page(site: &str, id: &str) -> Option<String> {
     ))
 }
 
-/// The place for the player: its activity's piece, if it is on screen and big enough.
+/// The place for the player: its activity's piece, if it is on screen, with the
+/// activity's own actions (its Stop, its other videos) left free above or below it, if
+/// what is left is still big enough.
 pub fn spot(places: &[(String, Rect)], activity: &str) -> Option<Rect> {
     let want = format!("touch:{activity}");
-    places
-        .iter()
-        .find(|(input, _)| *input == want)
-        .map(|(_, r)| *r)
-        .filter(|r| r.2 >= MIN_SIDE && r.3 >= MIN_SIDE)
+    let acts = format!("act:{activity}:");
+    let (x, mut top, w, h) = places.iter().find(|(i, _)| *i == want)?.1;
+    let mut bottom = top + h;
+    let mid = top + h / 2;
+    for (_, (_, ay, _, ah)) in places.iter().filter(|(i, _)| i.starts_with(&acts)) {
+        let gap = 12;
+        if ay + ah / 2 >= mid {
+            bottom = bottom.min(ay - gap);
+        } else {
+            top = top.max(ay + ah + gap);
+        }
+    }
+    let r = (x, top, w, bottom - top);
+    (r.2 >= MIN_SIDE && r.3 >= MIN_SIDE).then_some(r)
 }
 
 /// Play `page` at the activity `activity`'s spot (replacing anything playing).
@@ -178,6 +189,21 @@ mod main_thread {
         1
     }
 
+    /// The activity is going away (Android recreates it on some changes): its views go
+    /// with it, and what is wanted stays, so the new activity shows the player again.
+    /// On the main thread (`onDestroy`).
+    pub fn activity_gone(j: &Jni) {
+        if let Some(s) = VIEWS.lock().unwrap().take() {
+            let _ = j.frame(|j| {
+                let _ = j.call_void(s.popup, "dismiss", "()V", &[]);
+                let _ = j.call_void(s.web, "destroy", "()V", &[]);
+                Ok(())
+            });
+            j.drop_global(s.popup);
+            j.drop_global(s.web);
+        }
+    }
+
     /// Make the views match what is wanted: made, moved, hidden or taken away.
     fn settle(j: &Jni) -> Result<(), String> {
         let (play, places) = {
@@ -244,10 +270,14 @@ mod main_thread {
             &[obj(j.activity)],
         )?;
         let set = j.call(web, "getSettings", "()Landroid/webkit/WebSettings;", &[])?;
+        // Only what the embedded player needs; no reading the phone's files or content.
         for (name, on) in [
             ("setJavaScriptEnabled", true),
             ("setDomStorageEnabled", true),
             ("setMediaPlaybackRequiresUserGesture", false),
+            ("setAllowFileAccess", false),
+            ("setAllowContentAccess", false),
+            ("setJavaScriptCanOpenWindowsAutomatically", false),
         ] {
             j.call_void(set, name, "(Z)V", &[crate::jni::boolean(on)])?;
         }
@@ -265,9 +295,17 @@ mod main_thread {
             "(Z)V",
             &[crate::jni::boolean(false)],
         )?;
+        let web = j.global(web)?;
+        let popup = match j.global(popup) {
+            Ok(p) => p,
+            Err(e) => {
+                j.drop_global(web);
+                return Err(e);
+            }
+        };
         Ok(Shown {
-            popup: j.global(popup)?,
-            web: j.global(web)?,
+            popup,
+            web,
             page: String::new(),
             at: None,
         })
@@ -291,9 +329,9 @@ mod main_thread {
 }
 
 #[cfg(target_os = "android")]
-pub use main_thread::install;
-#[cfg(target_os = "android")]
 use main_thread::wake;
+#[cfg(target_os = "android")]
+pub use main_thread::{activity_gone, install};
 #[cfg(not(target_os = "android"))]
 fn wake() {}
 
@@ -318,6 +356,13 @@ mod tests {
             ("touch:Twitch/live".to_string(), (0, 0, 150, 400)),
         ];
         assert_eq!(spot(&places, "YouTube/videos"), Some((10, 20, 600, 400)));
+        // Its own buttons stay free: the player stops above Stop, below the list.
+        let mut busy = places.clone();
+        busy.push(("act:YouTube/videos:Stop".into(), (40, 360, 120, 50)));
+        busy.push(("act:YouTube/videos:Play Rain".into(), (40, 30, 300, 40)));
+        assert_eq!(spot(&busy, "YouTube/videos"), Some((10, 82, 600, 266)));
+        busy.push(("act:YouTube/videos:Play More".into(), (40, 260, 300, 40)));
+        assert_eq!(spot(&busy, "YouTube/videos"), None, "too little room left");
         assert_eq!(
             spot(&places, "Twitch/live"),
             None,
