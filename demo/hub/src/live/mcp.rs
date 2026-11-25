@@ -177,6 +177,15 @@ fn verb(t: &Json, name: &str) -> String {
     .collect()
 }
 
+/// A name a server gives (a tool, a parameter) that is safe to send and show.
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+}
+
 /// The server's tools (a `tools/list` result) as the engine's own, under the rules above:
 /// `reads` are the file's allowed reads, `about` the file's own words for tools.
 pub fn tools(list: &Json, reads: &[String], about: &[(String, String)]) -> Vec<Tool> {
@@ -188,12 +197,7 @@ pub fn tools(list: &Json, reads: &[String], about: &[(String, String)]) -> Vec<T
         let Some(name) = t.get("name").and_then(Json::str) else {
             continue;
         };
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
-        {
+        if !plain(name) {
             continue;
         }
         let schema = t.get("inputSchema");
@@ -213,6 +217,8 @@ pub fn tools(list: &Json, reads: &[String], about: &[(String, String)]) -> Vec<T
                     _ => None,
                 };
                 let needed = required.contains(&p.as_str());
+                // A parameter's name becomes a label on the Confirm question: plain only.
+                let kind = kind.filter(|_| plain(p));
                 match kind {
                     Some(kind) => params.push(Param {
                         name: p.clone(),
@@ -265,7 +271,7 @@ mod tests {
 
     const LIST: &str = r#"{"tools":[
       {"name":"search_restaurants","description":"Find restaurants near the saved address",
-       "inputSchema":{"type":"object","properties":{"query":{"type":"string"},"veg":{"type":"boolean"}},"required":["query"]},
+       "inputSchema":{"type":"object","properties":{"query":{"type":"string"},"veg":{"type":"boolean"},"pay\u202e":{"type":"string"}},"required":["query"]},
        "annotations":{"readOnlyHint":true}},
       {"name":"place_order","title":"Place order","description":"Order the cart",
        "inputSchema":{"type":"object","properties":{"cart_id":{"type":"string"},"tip":{"type":"number"}},"required":["cart_id"]},
@@ -282,6 +288,7 @@ mod tests {
         assert!(t[0].ask && t[0].button.is_none() && t[0].effect == Effect::None);
         assert_eq!(t[0].about, "Find places to eat", "the file's words win");
         assert!(!t[0].params[0].optional && t[0].params[1].optional);
+        assert_eq!(t[0].params.len(), 2, "a tricky parameter name is left out");
         assert_eq!(t[1].button, Some("Place order"));
         assert_eq!(
             t[1].effect,
