@@ -6,10 +6,12 @@
 //! address, and the answer is JSON or a short event stream. A server may open a session
 //! (`Mcp-Session-Id`), which every later message then names.
 //!
-//! What a server says about its tools is trusted only as far as the rules allow: a tool
-//! the server marks read-only may run when the person asks; every other tool is a
-//! button whose effect is Unknown, so Fabric asks the person first, always. A tool
-//! needing an argument the rules cannot check (an object, a list) is left out.
+//! What a server says about its tools is never trusted on its own: a server can claim
+//! anything. Only the tools the app's file names as reads (`mcp_reads`) may run when the
+//! person asks; every other tool is a button whose effect is Unknown, so Fabric asks the
+//! person first, always, whatever the server's hints say. What a tool does is the file's
+//! own words where it gives them (`mcp_about`), else the server's, cleaned. A tool needing
+//! an argument the rules cannot check (an object, a list) is left out.
 
 use super::described::{Kind, Param, Tool};
 use crate::apps::describe::Effect;
@@ -22,6 +24,17 @@ pub const VERSION: &str = "2025-06-18";
 pub const MAX_PAGES: usize = 5;
 /// Tools taken from one server at most.
 const MAX_TOOLS: usize = 40;
+
+/// Text from a server made safe to show or put in a prompt: no control characters and no
+/// bidirectional overrides (which can make text read differently than it is).
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(*c as u32, 0x200b..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069 | 0xfeff)
+        })
+        .collect()
+}
 
 /// Text as a JSON string.
 pub fn string(s: &str) -> String {
@@ -106,7 +119,7 @@ pub fn answer(body: &str) -> Result<Json, String> {
     }
     .ok_or("unreadable answer")?;
     if let Some(e) = msg.get("error") {
-        let why = e.get("message").and_then(Json::str).unwrap_or("refused");
+        let why = clean(e.get("message").and_then(Json::str).unwrap_or("refused"));
         return Err(why.chars().take(120).collect());
     }
     msg.get("result").cloned().ok_or_else(|| "no result".into())
@@ -124,7 +137,7 @@ pub fn result(r: &Json) -> Result<Json, String> {
         _ => vec![],
     };
     if r.get("isError") == Some(&Json::Bool(true)) {
-        let why = texts.first().copied().unwrap_or("the app refused");
+        let why = clean(texts.first().copied().unwrap_or("the app refused"));
         return Err(why.chars().take(120).collect());
     }
     if let Some(s) = r.get("structuredContent") {
@@ -140,7 +153,7 @@ pub fn result(r: &Json) -> Result<Json, String> {
         .flat_map(|t| t.lines())
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(|l| Json::Str(l.chars().take(120).collect()))
+        .map(|l| Json::Str(clean(l).chars().take(120).collect()))
         .collect();
     Ok(Json::Obj(vec![("text".into(), Json::Arr(lines))]))
 }
@@ -152,7 +165,7 @@ fn verb(t: &Json, name: &str) -> String {
         .get("title")
         .or_else(|| t.get("annotations").and_then(|a| a.get("title")))
         .and_then(Json::str)
-        .map(str::to_string);
+        .map(clean);
     let words = title.unwrap_or_else(|| name.replace(['_', '-'], " "));
     let mut c = words.trim().chars();
     match c.next() {
@@ -164,8 +177,9 @@ fn verb(t: &Json, name: &str) -> String {
     .collect()
 }
 
-/// The server's tools (a `tools/list` result) as the engine's own, under the rules above.
-pub fn tools(list: &Json) -> Vec<Tool> {
+/// The server's tools (a `tools/list` result) as the engine's own, under the rules above:
+/// `reads` are the file's allowed reads, `about` the file's own words for tools.
+pub fn tools(list: &Json, reads: &[String], about: &[(String, String)]) -> Vec<Tool> {
     let Some(Json::Arr(all)) = list.get("tools") else {
         return vec![];
     };
@@ -214,16 +228,15 @@ pub fn tools(list: &Json) -> Vec<Tool> {
         if !callable {
             continue;
         }
-        let read_only =
-            t.get("annotations").and_then(|a| a.get("readOnlyHint")) == Some(&Json::Bool(true));
-        let about: String = t
-            .get("description")
-            .and_then(Json::str)
-            .unwrap_or(name)
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(300)
-            .collect();
+        // The server's own `readOnlyHint` is not enough: the file must name the read.
+        let read_only = reads.iter().any(|r| r == name);
+        let about: String = match about.iter().find(|(n, _)| n == name) {
+            Some((_, a)) => a.clone(),
+            None => clean(t.get("description").and_then(Json::str).unwrap_or(name))
+                .chars()
+                .take(300)
+                .collect(),
+        };
         out.push(Tool {
             name: name.into(),
             about,
@@ -255,22 +268,27 @@ mod tests {
        "inputSchema":{"type":"object","properties":{"query":{"type":"string"},"veg":{"type":"boolean"}},"required":["query"]},
        "annotations":{"readOnlyHint":true}},
       {"name":"place_order","title":"Place order","description":"Order the cart",
-       "inputSchema":{"type":"object","properties":{"cart_id":{"type":"string"},"tip":{"type":"number"}},"required":["cart_id"]}},
+       "inputSchema":{"type":"object","properties":{"cart_id":{"type":"string"},"tip":{"type":"number"}},"required":["cart_id"]},
+       "annotations":{"readOnlyHint":true}},
       {"name":"add_items","inputSchema":{"type":"object","properties":{"items":{"type":"array"}},"required":["items"]}},
       {"name":"bad name; rm","inputSchema":{}}]}"#;
 
     #[test]
     fn a_servers_tools_join_the_rules_reads_free_and_the_rest_asking_first() {
-        let t = tools(&Json::parse(LIST).unwrap());
+        let reads = ["search_restaurants".to_string()];
+        let about = [("search_restaurants".into(), "Find places to eat".into())];
+        let t = tools(&Json::parse(LIST).unwrap(), &reads, &about);
         assert_eq!(t.len(), 2, "a list argument and a bad name are left out");
         assert!(t[0].ask && t[0].button.is_none() && t[0].effect == Effect::None);
+        assert_eq!(t[0].about, "Find places to eat", "the file's words win");
         assert!(!t[0].params[0].optional && t[0].params[1].optional);
         assert_eq!(t[1].button, Some("Place order"));
         assert_eq!(
             t[1].effect,
             Effect::Unknown,
-            "not read-only: Fabric asks first"
+            "the server says read-only, the file doesn't: Fabric asks first"
         );
+        assert!(!t[1].ask);
         let args = arguments(
             &t[1],
             &[
@@ -279,6 +297,11 @@ mod tests {
             ],
         );
         assert_eq!(args, r#"{"cart_id":"c\"1","tip":20}"#);
+    }
+
+    #[test]
+    fn a_servers_words_lose_control_and_direction_tricks() {
+        assert_eq!(clean("Pay\u{202e}Rs 10\u{2066}\n"), "PayRs 10");
     }
 
     #[test]

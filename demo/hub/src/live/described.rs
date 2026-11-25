@@ -179,6 +179,10 @@ pub struct Described {
     /// The app's official MCP server, if it has one (on the app's own host); its tools
     /// join the file's once it is reached (see `mcp`).
     mcp: Option<String>,
+    /// The server's tools that may run when asked; every other one asks first.
+    mcp_reads: Vec<String>,
+    /// The file's own words for the server's tools, over the server's.
+    mcp_about: Vec<(String, String)>,
     mcp_ready: std::sync::atomic::AtomicBool,
     mcp_session: std::sync::Mutex<Option<String>>,
     rpc: std::sync::atomic::AtomicU64,
@@ -423,6 +427,11 @@ impl Described {
             kept: vec![],
             asked: HashMap::new(),
             mcp,
+            mcp_reads: arr(&j, "mcp_reads")
+                .iter()
+                .filter_map(|r| r.str().map(String::from))
+                .collect(),
+            mcp_about: pairs(j.get("mcp_about")),
             mcp_ready: Default::default(),
             mcp_session: Default::default(),
             rpc: Default::default(),
@@ -449,7 +458,7 @@ impl Described {
             };
             let id = self.rpc.fetch_add(1, Ordering::SeqCst);
             let list = self.mcp_post(cx, super::mcp::request(id, "tools/list", &params))?;
-            found.extend(super::mcp::tools(&list));
+            found.extend(super::mcp::tools(&list, &self.mcp_reads, &self.mcp_about));
             cursor = list.get("nextCursor").and_then(text);
             if cursor.is_none() {
                 break;
@@ -1005,7 +1014,7 @@ impl Described {
         let mut lines: Vec<String> = list
             .iter()
             .filter_map(item)
-            .map(|l| l.chars().take(80).collect())
+            .map(|l| super::mcp::clean(&l).chars().take(80).collect())
             .take(4)
             .collect();
         if lines.is_empty() {

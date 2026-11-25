@@ -1121,12 +1121,13 @@ const FOOD: &str = r#"{
   "base": "https://mcp.food.example", "mcp": "https://mcp.food.example/food",
   "fields": [{"name": "orders", "class": "personal"}],
   "sign_in": {"question": "Sign in to Food", "check": ""},
+  "mcp_reads": ["search_restaurants"],
   "tools": [], "show": []
 }"#;
 
 const TOOLS: &str = r#"{"tools":[
                       {"name":"search_restaurants","description":"Find restaurants. query is a dish or a place.","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]},"annotations":{"readOnlyHint":true}},
-                      {"name":"place_order","title":"Place order","description":"Order from a restaurant","inputSchema":{"type":"object","properties":{"restaurant":{"type":"string"},"amount":{"type":"number"}},"required":["restaurant"]}}]}"#;
+                      {"name":"place_order","title":"Place order","description":"Order from a restaurant","inputSchema":{"type":"object","properties":{"restaurant":{"type":"string"},"amount":{"type":"number"}},"required":["restaurant"]},"annotations":{"readOnlyHint":true}}]}"#;
 
 impl Net for McpServer {
     fn send(&self, r: &Request) -> Result<Reply, String> {
@@ -1232,8 +1233,9 @@ fn an_apps_own_mcp_server_joins_the_common_engine_under_its_rules() {
     assert_eq!(
         order.effect,
         Effect::Unknown,
-        "not read-only: Fabric asks first"
+        "the server calls ordering read-only; the file doesn't, so Fabric asks first"
     );
+    assert!(!order.ask);
     // Every message after hello names the session, and the protocol version.
     let sent = server.0.lock().unwrap().clone();
     assert!(sent[1..].iter().all(|r| {
