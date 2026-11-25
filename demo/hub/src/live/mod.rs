@@ -649,6 +649,15 @@ impl Net for Offline {
 }
 
 /// The live apps this hub runs. A file that does not pass the rules is left out, loudly.
+/// The internet, when the hub runs without it (`FABRIC_OFFLINE`): every request fails.
+pub struct Offline;
+
+impl Net for Offline {
+    fn send(&self, _: &Request) -> Result<Reply, String> {
+        Err("offline".into())
+    }
+}
+
 pub fn sources() -> Vec<Box<dyn Source>> {
     let mut out: Vec<Box<dyn Source>> = vec![];
     for (name, text) in FILES {
