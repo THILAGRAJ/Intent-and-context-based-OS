@@ -1,0 +1,69 @@
+{
+  "app": "Twitch",
+  "source": "Twitch, with your own free app at dev.twitch.tv",
+  "base": "https://api.twitch.tv/helix",
+  "light": "a970ff",
+  "refresh": 600,
+  "importance": 3,
+  "fields": [
+    {"name": "channels", "class": "public"}
+  ],
+  "sign_in": {
+    "question": "Sign in to Twitch",
+    "help": "Register an app at dev.twitch.tv/console (any name, redirect http://localhost), then touch here and type its Client ID, a space, and its Client Secret",
+    "parts": ["client_id", "client_secret"],
+    "exchange": {
+      "url": "https://id.twitch.tv/oauth2/token",
+      "form": {"client_id": "{client_id}", "client_secret": "{client_secret}", "grant_type": "client_credentials"},
+      "keep": {"token": "access_token"}
+    },
+    "headers": {"Client-Id": "{client_id}", "Authorization": "Bearer {token}"},
+    "check": "streams",
+    "keep": {}
+  },
+  "tools": [
+    {
+      "name": "streams",
+      "about": "One live stream (checks the sign-in)",
+      "method": "GET", "path": "/streams", "effect": "none",
+      "fixed": {"first": "1"}
+    },
+    {
+      "name": "search",
+      "about": "Find live channels by name or game. query is what to look for (\"chess\", \"valorant\").",
+      "method": "GET", "path": "/search/channels", "effect": "none", "ask": true,
+      "fixed": {"live_only": "true", "first": "4"},
+      "params": [
+        {"name": "query", "type": "text"}
+      ]
+    },
+    {
+      "name": "watch",
+      "about": "Watch a live channel",
+      "button": "Watch", "method": "POST", "effect": "none",
+      "url": "phone://phone/watch.open",
+      "fixed": {"site": "twitch"},
+      "params": [
+        {"name": "id", "type": "text"},
+        {"name": "name", "type": "text", "show": "Channel"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "live",
+      "read": "search",
+      "on_ask": true,
+      "title": "{data.0.display_name} is live",
+      "form": "media",
+      "keywords": ["twitch", "stream", "live", "watch"],
+      "each": "data",
+      "max": 4,
+      "lines": [{"text": "{display_name} · {game_name} · {title}"}],
+      "buttons": [
+        {"label": "Watch {display_name}", "tool": "watch", "args": {"id": "{broadcaster_login}", "name": "{display_name}"}}
+      ],
+      "model_sees": ["display_name", "game_name"]
+    }
+  ]
+}

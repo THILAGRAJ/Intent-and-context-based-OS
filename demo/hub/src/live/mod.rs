@@ -268,7 +268,7 @@ impl Vault {
         self.dir.join(Self::name(app))
     }
 
-    fn all(&self, app: &str) -> Vec<(String, String)> {
+    pub fn all(&self, app: &str) -> Vec<(String, String)> {
         let Ok(data) = std::fs::read(self.file(app)) else {
             return vec![];
         };
@@ -631,12 +631,13 @@ impl Runner {
 }
 
 /// The apps described as data (`demo/hub/apps`), built into the hub.
-pub const FILES: [(&str, &str); 5] = [
+pub const FILES: [(&str, &str); 6] = [
     ("splitwise", include_str!("../../apps/splitwise.json")),
     ("calendar", include_str!("../../apps/calendar.json")),
     ("alarms", include_str!("../../apps/alarms.json")),
     ("maps", include_str!("../../apps/maps.json")),
     ("youtube", include_str!("../../apps/youtube.json")),
+    ("twitch", include_str!("../../apps/twitch.json")),
 ];
 
 /// The internet, when the hub runs without it (`FABRIC_OFFLINE`): every request fails.

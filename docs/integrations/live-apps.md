@@ -12,6 +12,10 @@ Adding an event opens the phone's calendar with the event filled in, and the per
 
 **YouTube** (`youtube.json`) uses the person's own YouTube Data API key, typed on the phone and sealed to the hub like every sign-in; the hub checks it with one cheap call (`i18nRegions`, 1 unit). Nothing is fetched until the person asks ("put on some lofi"), since each search spends 100 of the key's 10,000 free daily units. Results show as a media activity with a Play for each video; the model sees titles only. Play is a phone tool, `watch.open`, which builds the address on the phone from the site and the video's id alone (so no call can open anything else) and plays it in YouTube's own player. A key goes only to its app's own host: a call to the phone or to another service never carries it. Playing inside Fabric's own screen, in YouTube's embedded player at the activity's spot, is the next step: it needs a web view on the phone, made on Android's main thread.
 
+**Twitch** (`twitch.json`) shows how the engine handles a sign-in in more than one part with no per-app code. The person registers a free app at dev.twitch.tv and types its Client ID and Client Secret, with a space between, on the phone. The file's `exchange` turns them into a token at Twitch's token service (OAuth client credentials). The secret goes only to that service; the API gets the Client ID and the token, as the file's `headers` say. When the token runs out, the next call gets a new one by itself. "Any chess streams?" finds live channels; Watch opens the stream through the same phone tool as YouTube. Chatting needs the person's own Twitch sign-in and comes later.
+
+Any app's sign-in can use these: `parts` (what is typed, in order), `headers` (filled from what the vault keeps), `exchange` (a token service), `check` (a cheap call that proves it works) and `keep`. Only the app's own service can sign it out: a refusal from the phone or another service never forgets the key.
+
 **Maps** (`maps.json`) is OpenStreetMap: places from Nominatim and driving directions from OSRM, both free with no sign-in. "A pharmacy near me" is a read the person asks for: the model picks the `search` tool and the hub runs it at once, inside about 5 km around the phone's last known place (`location.here`, never tracked, asked for at most every half minute). Touching "Go to …" keeps that place on the hub (`local: keep`), and the route to it takes the list's place: its title, time left (it grows as the trip nears its end), the next turns, and the real road from OSRM drawn in the scene, fitted to a square by `fit_route`, faintly under everything when the trip is not leading. "Stop" forgets the place. The model sees only place names, never where the person is or the route. Each request names Fabric in its User-Agent, as OpenStreetMap asks, and the hub asks no more than every half minute, within their fair-use rules.
 
 ## Who decides what
@@ -42,7 +46,7 @@ Keys, passwords, tokens and one-time codes are never seen by the AI model, by Cl
 | Splitwise | Register an app at secure.splitwise.com/apps, then type its API key into Fabric |
 | YouTube | Create an API key for "YouTube Data API v3" at console.cloud.google.com |
 | Telegram | Create an app at my.telegram.org (without "Telegram" in its name), then type the login code Telegram sends |
-| Twitch | Turn on two-step login, then register an app at dev.twitch.tv/console |
+| Twitch | Turn on two-step login, then register an app at dev.twitch.tv/console, and type its Client ID and Client Secret with a space between |
 | Swiggy | Get production access at mcp.swiggy.com/builders, then sign in with phone number and OTP |
 | OpenStreetMap | Nothing |
 | Calendar, alarms | Allow Calendar and Location when the app first asks |

@@ -901,3 +901,166 @@ fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
         "{prompts}"
     );
 }
+
+/// Twitch: a token service that hands out tokens, and an API that takes only the newest
+/// one once `expired` is set.
+struct Twitch {
+    issued: Mutex<u32>,
+    expired: Mutex<bool>,
+    sent: Mutex<Vec<Request>>,
+}
+
+const CLIENT_ID: &str = "clientid0123456789abcdef";
+const CLIENT_SECRET: &str = "secret9876543210zyxwvuts";
+
+impl Net for Twitch {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        self.sent.lock().unwrap().push(r.clone());
+        let mut issued = self.issued.lock().unwrap();
+        let ok = |status, body: &str| {
+            Ok(Reply {
+                status,
+                body: body.into(),
+            })
+        };
+        if r.url == "https://id.twitch.tv/oauth2/token" {
+            let body = r.body.clone().unwrap_or_default();
+            if !body.contains(CLIENT_SECRET) || !body.contains("grant_type=client_credentials") {
+                return ok(400, "{}");
+            }
+            *issued += 1;
+            return ok(
+                200,
+                &format!(r#"{{"access_token":"tok{}","expires_in":5000}}"#, *issued),
+            );
+        }
+        let newest = format!("Bearer tok{}", *issued);
+        let auth = r.headers.iter().find(|(k, _)| k == "Authorization");
+        let fine = match *self.expired.lock().unwrap() {
+            true => auth.is_some_and(|(_, v)| *v == newest) && *issued > 1,
+            false => auth.is_some_and(|(_, v)| v.starts_with("Bearer tok")),
+        };
+        if !fine || !r.headers.contains(&("Client-Id".into(), CLIENT_ID.into())) {
+            return ok(401, "{}");
+        }
+        match r.url.split('?').next().unwrap_or("") {
+            u if u.ends_with("/streams") => ok(200, r#"{"data":[]}"#),
+            u if u.ends_with("/search/channels") => ok(
+                200,
+                r#"{"data":[{"broadcaster_login":"chess_club","display_name":"ChessClub","game_name":"Chess","title":"Blitz arena","is_live":true}]}"#,
+            ),
+            _ => ok(404, "{}"),
+        }
+    }
+}
+
+#[test]
+fn a_two_part_sign_in_becomes_a_token_that_renews_itself() {
+    let web = Twitch {
+        issued: Mutex::new(0),
+        expired: Mutex::new(false),
+        sent: Mutex::new(vec![]),
+    };
+    let phone = Phone(Mutex::new(vec![]));
+    let n = Router {
+        web: &web,
+        devices: &phone,
+    };
+    let v = vault("twitch");
+    let model = Scripted(
+        r#"{"tool":"search","args":{"query":"chess"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: Some(&model),
+        here: None,
+        now: 100,
+    };
+    let mut tw = phone_app("twitch");
+    assert!(matches!(tw.look(&cx), Err(Fail::SignIn(_))));
+    // One part alone is not enough, and says what is missing.
+    let Err(Fail::SignIn(a)) = tw.sign_in(&cx, CLIENT_ID) else {
+        panic!()
+    };
+    assert!(a.lines[0].contains("2 parts"), "{a:?}");
+    tw.sign_in(&cx, &format!("{CLIENT_ID} {CLIENT_SECRET}"))
+        .unwrap();
+    assert_eq!(v.get("Twitch", "token").as_deref(), Some("tok1"));
+    // The secret went to the token service only; the API got the id and the token.
+    for r in web.sent.lock().unwrap().iter() {
+        let at_api = r.url.starts_with("https://api.twitch.tv/");
+        let carries = format!("{:?}{:?}", r.headers, r.body).contains(CLIENT_SECRET);
+        assert!(!(at_api && carries), "{r:?}");
+    }
+    // The token runs out: the next call gets a new one with what was typed, by itself.
+    *web.expired.lock().unwrap() = true;
+    let c = tw
+        .act(&cx, "live", &JobKind::Words("any chess streams?".into()))
+        .unwrap();
+    let Some(Change::Show(f)) = c.iter().find(|c| matches!(c, Change::Show(_))) else {
+        panic!("{c:?}")
+    };
+    assert_eq!(f.title, "ChessClub is live");
+    assert_eq!(f.lines, vec!["ChessClub · Chess · Blitz arena"]);
+    assert_eq!(v.get("Twitch", "token").as_deref(), Some("tok2"));
+    tw.act(&cx, "live", &JobKind::Action("Watch ChessClub".into()))
+        .unwrap();
+    let asked = phone.0.lock().unwrap();
+    let (_, _, args) = asked.iter().find(|(_, t, _)| t == "watch.open").unwrap();
+    assert!(args.contains(&("site".into(), "twitch".into())));
+    assert!(args.contains(&("id".into(), "chess_club".into())));
+    let shown = format!("{args:?}{:?}", model.1.lock().unwrap());
+    for secret in [CLIENT_ID, CLIENT_SECRET, "tok1", "tok2"] {
+        assert!(
+            !shown.contains(secret),
+            "{secret} reached the phone or the model"
+        );
+    }
+}
+
+#[test]
+fn only_the_apps_own_service_can_sign_it_out() {
+    // A Play the phone refuses (403 from the phone) keeps the YouTube key.
+    struct Refusing;
+    impl Devices for Refusing {
+        fn call(&self, _: &str, _: &str, _: Vec<(String, String)>) -> Result<Reply, String> {
+            Ok(Reply {
+                status: 403,
+                body: "{}".into(),
+            })
+        }
+    }
+    let web = Recorded {
+        answers: vec![("/search", 200, VIDEOS.into())],
+        sent: Mutex::new(vec![]),
+    };
+    let n = Router {
+        web: &web,
+        devices: &Refusing,
+    };
+    let v = vault("own-host");
+    v.set("YouTube", "key", KEY).unwrap();
+    let model = Scripted(
+        r#"{"tool":"search","args":{"q":"rain"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: Some(&model),
+        here: None,
+        now: 100,
+    };
+    let mut yt = phone_app("youtube");
+    yt.act(&cx, "videos", &JobKind::Words("rain sounds".into()))
+        .unwrap();
+    let r = yt.act(
+        &cx,
+        "videos",
+        &JobKind::Action("Play Rain sounds, 3 hours".into()),
+    );
+    assert!(matches!(r, Err(Fail::Broken(_))), "{r:?}");
+    assert_eq!(v.get("YouTube", "key").as_deref(), Some(KEY));
+}
