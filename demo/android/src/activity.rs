@@ -138,6 +138,7 @@ enum Raw {
     Key(String),
 }
 static START: Once = Once::new();
+static ASK: Once = Once::new();
 
 /// Called by NativeActivity on the main thread, again whenever Android recreates the
 /// activity; the core starts only once and keeps its link to the hub.
@@ -162,6 +163,15 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
     cb.on_destroy = Some(destroyed);
     cb.on_content_rect_changed = Some(content_rect);
     *ACTIVITY.lock().unwrap() = Some(Act(activity));
+    // Android's permission prompt must start on the main thread, which this is; asked
+    // once per run of the app, for what the phone's tools need (see `tools::ask`).
+    ASK.call_once(|| {
+        // SAFETY: on the main thread `env` is its JNIEnv and `clazz` the live activity.
+        let j = unsafe { crate::jni::Jni::on(a.env, a.clazz) };
+        if let Err(e) = crate::tools::ask(&j) {
+            log(&format!("permissions: {e}"));
+        }
+    });
     // SAFETY: a non-null path from NativeActivity is a valid C string.
     let path = |p: *const c_char| {
         (!p.is_null())

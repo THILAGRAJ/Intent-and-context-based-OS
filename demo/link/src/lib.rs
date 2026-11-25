@@ -54,6 +54,9 @@ pub struct Item {
     /// The app it comes from, as people know it ("Ride", "Shop"), so a screen can say
     /// which app each part of the scene belongs to.
     pub app: String,
+    /// The real route, when the app gave one: points as x, y pairs from 0 to 1000 in a
+    /// square, north up, so a map piece draws the actual way there.
+    pub route: Vec<u16>,
 }
 
 /// How much of the screen an activity holds now: its level, set by the hub's scheduler.
@@ -175,6 +178,10 @@ impl Enc {
         self.strs(&i.pieces);
         self.u8(i.heat);
         self.str(&i.app);
+        self.u16(i.route.len().min(512) as u16);
+        for v in i.route.iter().take(512) {
+            self.u16(*v);
+        }
     }
     fn bytes(&mut self, b: &[u8]) {
         self.u32(b.len() as u32);
@@ -237,6 +244,10 @@ impl Dec<'_> {
             pieces: self.strs()?,
             heat: self.u8()?,
             app: self.str()?,
+            route: {
+                let n = self.u16()? as usize;
+                (0..n).map(|_| self.u16()).collect::<io::Result<_>>()?
+            },
         })
     }
     fn bytes(&mut self) -> io::Result<Vec<u8>> {

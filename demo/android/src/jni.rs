@@ -41,6 +41,7 @@ const CALL_OBJECT_A: usize = 36;
 const CALL_BOOLEAN_A: usize = 39;
 const CALL_INT_A: usize = 51;
 const CALL_LONG_A: usize = 54;
+const CALL_DOUBLE_A: usize = 60;
 const CALL_VOID_A: usize = 63;
 const GET_STATIC_METHOD_ID: usize = 113;
 const CALL_STATIC_OBJECT_A: usize = 116;
@@ -87,6 +88,17 @@ impl Jni {
             .then_some(Jni { env, activity })
     }
 
+    /// JNI on a thread Java already attached (the main thread NativeActivity calls on).
+    ///
+    /// # Safety
+    /// `env` must be that thread's JNIEnv and `activity` the live activity object.
+    pub unsafe fn on(env: *mut c_void, activity: JObject) -> Jni {
+        Jni {
+            env: env as Env,
+            activity,
+        }
+    }
+
     fn e(&self) -> *mut c_void {
         self.env as *mut c_void
     }
@@ -121,6 +133,14 @@ impl Jni {
         self.check(k).and_then(|k| nonnull(k, "class"))
     }
 
+    /// The id of `o`'s method; the class reference is let go at once (ids stay valid).
+    fn method_of(&self, o: JObject, name: &str, sig: &str) -> Result<Fid, String> {
+        let k = self.class_of(o)?;
+        let m = self.method(k, name, sig, false);
+        self.drop(k);
+        m
+    }
+
     fn method(&self, class: JObject, name: &str, sig: &str, stat: bool) -> Result<Fid, String> {
         let (n, s) = (Self::c(name), Self::c(sig));
         let i = if stat {
@@ -144,7 +164,7 @@ impl Jni {
         sig: &str,
         args: &[JValue],
     ) -> Result<JObject, String> {
-        let m = self.method(self.class_of(o)?, name, sig, false)?;
+        let m = self.method_of(o, name, sig)?;
         let r = f!(
             self.env,
             CALL_OBJECT_A,
@@ -160,7 +180,7 @@ impl Jni {
         sig: &str,
         args: &[JValue],
     ) -> Result<bool, String> {
-        let m = self.method(self.class_of(o)?, name, sig, false)?;
+        let m = self.method_of(o, name, sig)?;
         let r = f!(
             self.env,
             CALL_BOOLEAN_A,
@@ -176,7 +196,7 @@ impl Jni {
         sig: &str,
         args: &[JValue],
     ) -> Result<i32, String> {
-        let m = self.method(self.class_of(o)?, name, sig, false)?;
+        let m = self.method_of(o, name, sig)?;
         let r = f!(
             self.env,
             CALL_INT_A,
@@ -192,11 +212,27 @@ impl Jni {
         sig: &str,
         args: &[JValue],
     ) -> Result<i64, String> {
-        let m = self.method(self.class_of(o)?, name, sig, false)?;
+        let m = self.method_of(o, name, sig)?;
         let r = f!(
             self.env,
             CALL_LONG_A,
             extern "C" fn(*mut c_void, JObject, Fid, *const JValue) -> i64
+        )(self.e(), o, m, args.as_ptr());
+        self.check(r)
+    }
+
+    pub fn call_double(
+        &self,
+        o: JObject,
+        name: &str,
+        sig: &str,
+        args: &[JValue],
+    ) -> Result<f64, String> {
+        let m = self.method_of(o, name, sig)?;
+        let r = f!(
+            self.env,
+            CALL_DOUBLE_A,
+            extern "C" fn(*mut c_void, JObject, Fid, *const JValue) -> f64
         )(self.e(), o, m, args.as_ptr());
         self.check(r)
     }
@@ -208,7 +244,7 @@ impl Jni {
         sig: &str,
         args: &[JValue],
     ) -> Result<(), String> {
-        let m = self.method(self.class_of(o)?, name, sig, false)?;
+        let m = self.method_of(o, name, sig)?;
         f!(
             self.env,
             CALL_VOID_A,
@@ -225,13 +261,16 @@ impl Jni {
         args: &[JValue],
     ) -> Result<JObject, String> {
         let k = self.class(class)?;
-        let m = self.method(k, name, sig, true)?;
-        let r = f!(
-            self.env,
-            CALL_STATIC_OBJECT_A,
-            extern "C" fn(*mut c_void, JObject, Fid, *const JValue) -> JObject
-        )(self.e(), k, m, args.as_ptr());
-        self.check(r)
+        let r = self.method(k, name, sig, true).and_then(|m| {
+            let r = f!(
+                self.env,
+                CALL_STATIC_OBJECT_A,
+                extern "C" fn(*mut c_void, JObject, Fid, *const JValue) -> JObject
+            )(self.e(), k, m, args.as_ptr());
+            self.check(r)
+        });
+        self.drop(k);
+        r
     }
 
     pub fn static_field(&self, class: &str, name: &str, sig: &str) -> Result<JObject, String> {
@@ -242,28 +281,38 @@ impl Jni {
             GET_STATIC_FIELD_ID,
             extern "C" fn(*mut c_void, JObject, *const c_char, *const c_char) -> Fid
         )(self.e(), k, n.as_ptr(), s.as_ptr());
-        let id = self.check(id).and_then(|i| nonnull(i, name))?;
-        let v = f!(
-            self.env,
-            GET_STATIC_OBJECT_FIELD,
-            extern "C" fn(*mut c_void, JObject, Fid) -> JObject
-        )(self.e(), k, id);
-        self.check(v)
+        let v = self
+            .check(id)
+            .and_then(|i| nonnull(i, name))
+            .and_then(|id| {
+                let v = f!(
+                    self.env,
+                    GET_STATIC_OBJECT_FIELD,
+                    extern "C" fn(*mut c_void, JObject, Fid) -> JObject
+                )(self.e(), k, id);
+                self.check(v)
+            });
+        self.drop(k);
+        v
     }
 
     pub fn make(&self, class: &str, sig: &str, args: &[JValue]) -> Result<JObject, String> {
         let k = self.class(class)?;
-        let m = self.method(k, "<init>", sig, false)?;
-        let o = f!(
-            self.env,
-            NEW_OBJECT_A,
-            extern "C" fn(*mut c_void, JObject, Fid, *const JValue) -> JObject
-        )(self.e(), k, m, args.as_ptr());
-        self.check(o).and_then(|o| nonnull(o, class))
+        let o = self.method(k, "<init>", sig, false).and_then(|m| {
+            let o = f!(
+                self.env,
+                NEW_OBJECT_A,
+                extern "C" fn(*mut c_void, JObject, Fid, *const JValue) -> JObject
+            )(self.e(), k, m, args.as_ptr());
+            self.check(o).and_then(|o| nonnull(o, class))
+        });
+        self.drop(k);
+        o
     }
 
     pub fn string(&self, s: &str) -> Result<JObject, String> {
-        let c = Self::c(s);
+        // Java wants modified UTF-8; no NUL can be inside it, so this never fails.
+        let c = CString::new(modified(s)).unwrap_or_default();
         let o = f!(
             self.env,
             NEW_STRING_UTF,
@@ -279,6 +328,7 @@ impl Jni {
             NEW_OBJECT_ARRAY,
             extern "C" fn(*mut c_void, i32, JObject, JObject) -> JObject
         )(self.e(), all.len() as i32, k, std::ptr::null_mut());
+        self.drop(k);
         let a = self.check(a).and_then(|a| nonnull(a, "array"))?;
         for (i, s) in all.iter().enumerate() {
             let v = self.string(s)?;
@@ -308,7 +358,7 @@ impl Jni {
             return String::new();
         }
         // SAFETY: JNI returns a valid NUL-terminated (modified UTF-8) string until released.
-        let t = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        let t = unmodified(unsafe { CStr::from_ptr(p) }.to_bytes());
         f!(
             self.env,
             RELEASE_STRING_UTF_CHARS,
@@ -344,10 +394,75 @@ impl Jni {
     }
 }
 
+/// Text as Java's modified UTF-8: NUL as two bytes, and each character past U+FFFF as two
+/// three-byte surrogates (so emoji in an event title or a label reach Java intact).
+pub fn modified(s: &str) -> Vec<u8> {
+    let mut o = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        let n = c as u32;
+        if n == 0 {
+            o.extend([0xc0, 0x80]);
+        } else if n > 0xffff {
+            let v = n - 0x10000;
+            for u in [0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff)] {
+                o.extend([
+                    0xe0 | (u >> 12) as u8,
+                    0x80 | ((u >> 6) & 0x3f) as u8,
+                    0x80 | (u & 0x3f) as u8,
+                ]);
+            }
+        } else {
+            let mut b = [0; 4];
+            o.extend(c.encode_utf8(&mut b).as_bytes());
+        }
+    }
+    o
+}
+
+/// The reverse of `modified`; anything malformed becomes U+FFFD.
+pub fn unmodified(b: &[u8]) -> String {
+    let mut units = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i] as u32;
+        let more = |k: usize| b.get(i + k).map(|&x| x as u32 & 0x3f);
+        let (u, n) = match c {
+            0x00..=0x7f => (c, 1),
+            0xc0..=0xdf => match more(1) {
+                Some(x) => (((c & 0x1f) << 6) | x, 2),
+                None => (0xfffd, 1),
+            },
+            0xe0..=0xef => match (more(1), more(2)) {
+                (Some(x), Some(y)) => (((c & 0x0f) << 12) | (x << 6) | y, 3),
+                _ => (0xfffd, 1),
+            },
+            _ => (0xfffd, 1),
+        };
+        units.push(u as u16);
+        i += n;
+    }
+    String::from_utf16_lossy(&units)
+}
+
 fn nonnull(p: *mut c_void, what: &str) -> Result<*mut c_void, String> {
     if p.is_null() {
         Err(format!("no {what}"))
     } else {
         Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_crosses_to_java_and_back() {
+        for t in ["plain", "café", "Lunch 🍕 with Ana", "a\0b", ""] {
+            let m = modified(t);
+            assert!(!m.contains(&0), "{t}");
+            assert_eq!(unmodified(&m), t);
+        }
+        assert_eq!(modified("🍕").len(), 6);
     }
 }

@@ -156,6 +156,7 @@ fn reads_become_what_the_person_sees_with_buttons_from_the_file() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     let mut s = splitwise();
@@ -185,6 +186,7 @@ fn a_button_sends_exactly_the_checked_call() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     let mut s = splitwise();
@@ -249,6 +251,7 @@ fn without_a_model_words_are_not_guessed() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     let words = JobKind::Words("split 600 with ravi".into());
@@ -273,6 +276,7 @@ fn words_become_a_draft_and_never_show_the_model_a_secret() {
         net: &n,
         vault: &v,
         model: Some(&model),
+        here: None,
         now: 100,
     };
     let mut s = splitwise();
@@ -334,6 +338,7 @@ fn credentials_in_an_answer_never_reach_the_model() {
         net: &n,
         vault: &v,
         model: Some(&model),
+        here: None,
         now: 100,
     };
     let mut s = splitwise();
@@ -358,6 +363,7 @@ fn the_model_sees_only_what_the_file_allows() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     let mut s = splitwise();
@@ -389,6 +395,7 @@ fn a_rejected_key_signs_out_and_a_busy_service_waits() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     assert!(matches!(splitwise().look(&cx), Err(Fail::SignIn(_))));
@@ -399,6 +406,7 @@ fn a_rejected_key_signs_out_and_a_busy_service_waits() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     assert_eq!(splitwise().look(&cx), Err(Fail::Wait(600)));
@@ -420,6 +428,7 @@ fn a_sealed_sign_in_reaches_only_the_vault() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     let mut r = Runner::new(vec![Box::new(splitwise())]);
@@ -553,6 +562,7 @@ fn the_phones_calendar_and_alarms_are_data_files_too() {
         net: &n,
         vault: &v,
         model: None,
+        here: None,
         now: 100,
     };
     let mut cal = phone_app("calendar");
@@ -585,6 +595,7 @@ fn the_phones_calendar_and_alarms_are_data_files_too() {
     );
     let cx = Cx {
         model: Some(&model),
+        here: None,
         ..cx
     };
     alarms.look(&cx).unwrap();
@@ -630,4 +641,171 @@ fn a_tool_call_with_no_phone_linked_fails_at_once() {
     assert!(t.elapsed() < std::time::Duration::from_secs(1));
     // A stray answer nobody waits for is dropped.
     hub.answer(77, 200, "{}".into());
+}
+
+/// OpenStreetMap, as two services: places from Nominatim, routes from OSRM.
+struct Osm(Mutex<Vec<Request>>);
+
+const PLACES: &str = r#"[
+ {"name":"Apollo Pharmacy","display_name":"Apollo Pharmacy, MG Road","lat":"12.9750","lon":"77.6050"},
+ {"name":"MedPlus","display_name":"MedPlus, Brigade Road","lat":"12.9700","lon":"77.6070"}]"#;
+
+const ROUTE: &str = r#"{"code":"Ok","routes":[{"duration":540.0,"distance":2300.0,
+ "geometry":{"type":"LineString","coordinates":[[77.5900,12.9700],[77.5950,12.9720],[77.6050,12.9750]]},
+ "legs":[{"steps":[
+  {"name":"Kasturba Road","distance":400.0,"maneuver":{"type":"depart"}},
+  {"name":"MG Road","distance":1900.0,"maneuver":{"type":"turn","modifier":"left"}},
+  {"name":"","distance":0.0,"maneuver":{"type":"arrive"}}]}]}]}"#;
+
+impl Net for Osm {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        self.0.lock().unwrap().push(r.clone());
+        let body = match host(&r.url) {
+            "nominatim.openstreetmap.org" => PLACES,
+            "router.project-osrm.org" => ROUTE,
+            _ => return Err("offline".into()),
+        };
+        Ok(Reply {
+            status: 200,
+            body: body.into(),
+        })
+    }
+}
+
+#[test]
+fn a_place_asked_for_becomes_a_route_drawn_from_the_map() {
+    let osm = Osm(Mutex::new(vec![]));
+    let v = vault("maps");
+    let model = Scripted(
+        r#"{"tool":"search","args":{"q":"pharmacy"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &osm,
+        vault: &v,
+        model: Some(&model),
+        here: Some((12.97, 77.59)),
+        now: 100,
+    };
+    let mut maps = phone_app("maps");
+    // Nothing is asked for and no place is kept: Maps shows nothing and asks no one.
+    let c = maps.look(&cx).unwrap();
+    assert!(c.iter().all(|c| matches!(c, Change::Gone(_))));
+    assert!(osm.0.lock().unwrap().is_empty());
+    // "a pharmacy near me" is a read the person asked for: it runs at once, near them.
+    let c = maps
+        .act(&cx, "places", &JobKind::Words("a pharmacy near me".into()))
+        .unwrap();
+    let places = c
+        .iter()
+        .find_map(|c| match c {
+            Change::Show(f) if f.id == "places" => Some(f.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(places.asked_for);
+    assert_eq!(places.lines, vec!["Apollo Pharmacy", "MedPlus"]);
+    assert_eq!(
+        places.actions,
+        vec!["Go to Apollo Pharmacy", "Go to MedPlus"]
+    );
+    let search = osm.0.lock().unwrap()[0].clone();
+    assert!(search.url.contains("q=pharmacy"), "{}", search.url);
+    assert!(search.url.contains("viewbox=77.540"), "{}", search.url);
+    assert!(
+        search
+            .headers
+            .iter()
+            .any(|(k, v)| k == "User-Agent" && v.starts_with("Fabric/")),
+        "OpenStreetMap asks every client to name itself"
+    );
+    // Touching a place keeps it on the hub, and the route to it replaces the list.
+    let c = maps
+        .act(
+            &cx,
+            "places",
+            &JobKind::Action("Go to Apollo Pharmacy".into()),
+        )
+        .unwrap();
+    assert!(c.contains(&Change::Gone("places".into())));
+    let route = c
+        .iter()
+        .find_map(|c| match c {
+            Change::Show(f) if f.id == "route" => Some(f.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(route.title, "Apollo Pharmacy · 9 min");
+    assert_eq!(
+        route.due_in,
+        Some(540),
+        "the trip grows as it nears its end"
+    );
+    assert_eq!(
+        route.lines,
+        vec![
+            "Start on Kasturba Road · 400 m",
+            "Left onto MG Road · 1.9 km",
+            "Arrive at Apollo Pharmacy"
+        ]
+    );
+    assert_eq!(route.actions, vec!["Stop"]);
+    assert_eq!(route.route.len(), 3, "the real road's own points");
+    assert!(fit_route(&route.route).iter().all(|v| *v <= 1000));
+    let osrm = osm.0.lock().unwrap().last().unwrap().url.clone();
+    assert!(osrm.contains("/driving/77.59"), "{osrm}");
+    assert!(osrm.contains(";77.605"), "{osrm}");
+    // The model saw the place names it might pick, never the route or where the person is.
+    let asked = model.1.lock().unwrap().concat();
+    assert!(!asked.contains("12.97"), "{asked}");
+    // Stop forgets the place, and the route steps aside.
+    let c = maps
+        .act(&cx, "route", &JobKind::Action("Stop".into()))
+        .unwrap();
+    assert!(c.contains(&Change::Gone("route".into())));
+}
+
+#[test]
+fn a_route_is_fitted_into_the_square_the_painter_draws() {
+    let r = fit_route(&[(77.0, 12.0), (77.01, 12.0), (77.01, 12.02)]);
+    assert_eq!(r.len(), 6);
+    // Taller than wide, so it fills the height and is centred across.
+    assert_eq!((r[1], r[5]), (1000, 0));
+    assert!(r[0] > 0 && r[2] < 1000);
+    assert!(fit_route(&[(77.0, 12.0)]).is_empty());
+    assert!(fit_route(&[(f64::NAN, 1.0), (2.0, 400.0)]).is_empty());
+}
+
+#[test]
+fn an_app_that_could_not_be_reached_is_tried_again_soon() {
+    let hub = crate::hub::Hub::new(Moment::default());
+    let phone = Phone(Mutex::new(vec![]));
+    let v = vault("retry");
+    let board = Board(Mutex::new(Moment::default()));
+    let mut runner = Runner::new(vec![Box::new(phone_app("alarms"))]);
+    let mut at = |now, devices: &dyn Devices| {
+        let n = Router {
+            web: &Offline,
+            devices,
+        };
+        let cx = Cx {
+            net: &n,
+            vault: &v,
+            model: None,
+            here: None,
+            now,
+        };
+        runner.look(&cx, &board);
+    };
+    // No phone yet: nothing to show, and the alarms are not left for their whole 300 s.
+    at(100, &hub);
+    at(100 + RETRY_SECS, &phone);
+    assert_eq!(
+        phone.0.lock().unwrap().len(),
+        1,
+        "asked again once the phone is there"
+    );
+    // Once answered, the app's own refresh time holds.
+    at(100 + 2 * RETRY_SECS, &phone);
+    assert_eq!(phone.0.lock().unwrap().len(), 1);
 }

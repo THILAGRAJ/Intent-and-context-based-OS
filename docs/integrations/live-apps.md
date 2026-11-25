@@ -8,7 +8,9 @@ Fabric connects to real apps without code per app. Each app with a web API is on
 
 Apps that ship an official MCP server (Swiggy) connect over MCP directly, using the same tools and rules. **The phone offers its own tools** too: its calendar and alarms (`demo/android/src/tools.rs`, reached through JNI with no Java or Kotlin) answer `Msg::Call` over the secure link, so `calendar.json` and `alarms.json` are data files with `base: phone://phone` like any web app. Telegram's own protocol is the one app that needs code of its own, and it plugs into the same base (`live/mod.rs`).
 
-Adding an event opens the phone's calendar with the event filled in, and the person saves it there. Setting an alarm goes to the phone's own Clock app. Reading the calendar asks for the Calendar permission once.
+Adding an event opens the phone's calendar with the event filled in, and the person saves it there. Setting an alarm opens the phone's own Clock app with it filled in, so the person sees it. When the app opens, Android asks once for the Calendar and Location permissions; if the person says no, the calendar's place on screen says how to allow it. When the hub runs offline (`FABRIC_OFFLINE`), only these phone apps are live.
+
+**Maps** (`maps.json`) is OpenStreetMap: places from Nominatim and driving directions from OSRM, both free with no sign-in. "A pharmacy near me" is a read the person asks for: the model picks the `search` tool and the hub runs it at once, inside about 5 km around the phone's last known place (`location.here`, never tracked, asked for at most every half minute). Touching "Go to …" keeps that place on the hub (`local: keep`), and the route to it takes the list's place: its title, time left (it grows as the trip nears its end), the next turns, and the real road from OSRM drawn in the scene, fitted to a square by `fit_route`, faintly under everything when the trip is not leading. "Stop" forgets the place. The model sees only place names, never where the person is or the route. Each request names Fabric in its User-Agent, as OpenStreetMap asks, and the hub asks no more than every half minute, within their fair-use rules.
 
 ## Who decides what
 

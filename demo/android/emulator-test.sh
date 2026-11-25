@@ -23,6 +23,10 @@ hub=$!
 trap 'kill $hub 2>/dev/null || true' EXIT
 
 adb install -r "${FABRIC_APK:-$root/target/android/fabric.apk}"
+# The person would allow these on Android's own prompt; the test allows them up front.
+for p in READ_CALENDAR ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
+    adb shell pm grant dev.fabric.phone android.permission.$p
+done
 adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity
 sleep 5 # the pairing prompt
 # Pair the way a person does: the hub shows a one-time code, which is typed on the phone
@@ -135,6 +139,15 @@ sleep 8
 until_shown touch:feed 60
 until_shown touch:ride 90 gone
 adb logcat -d -s fabric
+# The phone answered the hub's calls on its own calendar and alarms (offline, they are the
+# only live apps). Only the status is logged, never what the calendar holds.
+for tool in calendar.today alarm.next; do
+    if ! grep -q "phone tool $tool: 200" "$work/hub.log"; then
+        echo "the phone did not answer $tool"
+        grep "phone tool" "$work/hub.log" || true
+        exit 1
+    fi
+done
 # The app must still be running, and no keys may sit in the shared folder.
 adb shell pidof dev.fabric.phone
 if adb shell ls "$files/keys" >/dev/null 2>&1; then

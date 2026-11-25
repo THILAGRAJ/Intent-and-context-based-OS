@@ -44,6 +44,9 @@ pub struct Hub {
 struct Calls {
     next: u32,
     waiting: std::collections::HashMap<u32, Option<crate::live::Reply>>,
+    /// Each tool's last status, so a change (a permission given, a phone gone) is logged
+    /// once. Never the answer itself: it is the person's.
+    last: std::collections::HashMap<String, u16>,
 }
 
 /// How long a device may take to answer a tool call.
@@ -236,6 +239,11 @@ impl Hub {
         true
     }
 
+    /// Whether any device is linked.
+    pub fn watched(&self) -> bool {
+        !self.inner.lock().unwrap().devices.is_empty()
+    }
+
     /// Make apps live: their descriptions join the catalog (only if valid) and jobs for
     /// them go to `jobs`.
     pub fn go_live(
@@ -419,6 +427,7 @@ pub fn to_link_calm(
                 .collect(),
             heat: crate::scene::heat(t, m, leader, now),
             app: t.app.into(),
+            route: t.route.clone(),
         }
     };
     Screen {
@@ -477,6 +486,11 @@ impl crate::live::Devices for Hub {
         let r = c.waiting.remove(&id).flatten();
         if sent != Some(true) {
             return Err(format!("no {kind} linked"));
+        }
+        let status = r.as_ref().map_or(0, |r| r.status);
+        if c.last.insert(format!("{kind}/{tool}"), status) != Some(status) {
+            // The emulator test waits for these lines.
+            println!("{kind} tool {tool}: {status}");
         }
         r.ok_or_else(|| format!("the {kind} did not answer"))
     }
