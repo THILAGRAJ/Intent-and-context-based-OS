@@ -70,6 +70,7 @@ pub fn call(j: &Jni, tool: &str, args: &[(String, String)]) -> (u16, String) {
         "alarm.next" => next_alarm(j),
         "alarm.set" => set_alarm(j, args),
         "location.here" => here(j),
+        "watch.open" => watch(j, args),
         _ => Err("no such tool".into()),
     });
     match r {
@@ -294,6 +295,47 @@ fn here(j: &Jni) -> Result<String, String> {
     })
 }
 
+/// Where a video or stream plays, built here from its id alone, so a call can only ever open
+/// a video page of a site this list names (never an address the hub or a model chose).
+pub fn watch_url(site: &str, id: &str) -> Option<String> {
+    let ok = |n: std::ops::RangeInclusive<usize>, extra: &str| {
+        n.contains(&id.len())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    match site {
+        "youtube" if ok(11..=11, "-_") => Some(format!("https://www.youtube.com/watch?v={id}")),
+        "twitch" if ok(1..=25, "_") => Some(format!("https://www.twitch.tv/{id}")),
+        _ => None,
+    }
+}
+
+/// Play a video or stream in its own app (or the browser), which the person returns from.
+fn watch(j: &Jni, args: &[(String, String)]) -> Result<String, String> {
+    let url = watch_url(
+        arg(args, "site").unwrap_or(""),
+        arg(args, "id").unwrap_or(""),
+    )
+    .ok_or("not a video this phone opens")?;
+    let i = intent(j, "android.intent.action.VIEW")?;
+    let u = j.string(&url)?;
+    let uri = j.call_static(
+        "android/net/Uri",
+        "parse",
+        "(Ljava/lang/String;)Landroid/net/Uri;",
+        &[obj(u)],
+    )?;
+    j.call(
+        i,
+        "setData",
+        "(Landroid/net/Uri;)Landroid/content/Intent;",
+        &[obj(uri)],
+    )?;
+    start(j, i)?;
+    Ok("{\"opened\":true}".into())
+}
+
 fn intent(j: &Jni, action: &str) -> Result<JObject, String> {
     let a = j.string(action)?;
     j.make("android/content/Intent", "(Ljava/lang/String;)V", &[obj(a)])
@@ -399,6 +441,18 @@ mod tests {
         assert_eq!(next_at(0, ist, 7, 0), 90 * 60_000);
         assert_eq!(next_at(0, ist, 5, 0), 86_400_000 - 30 * 60_000);
         assert_eq!(q("a\"b\n"), "\"a\\\"b \"");
+        assert_eq!(
+            watch_url("youtube", "dQw4w9WgXcQ").as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert_eq!(watch_url("youtube", "a/../evil.c"), None);
+        assert_eq!(watch_url("youtube", "short"), None);
+        assert_eq!(
+            watch_url("twitch", "some_streamer").as_deref(),
+            Some("https://www.twitch.tv/some_streamer")
+        );
+        assert_eq!(watch_url("twitch", "x?y=1"), None);
+        assert_eq!(watch_url("file", "dQw4w9WgXcQ"), None);
         assert!(not_allowed("calendar").contains("\"note\":\"Allow Fabric"));
     }
 }

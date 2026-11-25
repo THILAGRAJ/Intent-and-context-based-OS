@@ -286,7 +286,7 @@ impl Described {
                     .and_then(|e| effect(&e))
                     .ok_or(format!("{name}: unknown effect"))?,
                 fixed: pairs(t.get("fixed")),
-                url: s(t, "url").filter(|u| u.starts_with("https://")),
+                url: s(t, "url").filter(|u| u.starts_with("https://") || u.starts_with("phone://")),
                 local: match s(t, "local").as_deref() {
                     Some("keep") => Some(Local::Keep),
                     Some("forget") => Some(Local::Forget),
@@ -454,6 +454,30 @@ impl Described {
     }
 
     fn send(&self, cx: &Cx, c: &Call) -> Result<Json, Fail> {
+        let key = match &self.sign_in {
+            Some(_) => Some(
+                cx.vault
+                    .get(self.app, "key")
+                    .ok_or_else(|| self.signed_out("Not signed in yet"))?,
+            ),
+            None => None,
+        };
+        let r = self.request(cx, c, key.as_deref())?;
+        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
+        match reply.status {
+            200..=299 => Json::parse(&reply.body).ok_or(Fail::Broken("unreadable answer".into())),
+            401 | 403 => {
+                cx.vault.forget(self.app);
+                Err(self.signed_out("The app no longer accepts the sign-in"))
+            }
+            429 => Err(Fail::Wait(600)),
+            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
+        }
+    }
+
+    /// The request for a checked call. The sign-in `key` goes only to the app's own host:
+    /// a call to the phone or to another service (a player, a router) never carries it.
+    fn request(&self, cx: &Cx, c: &Call, key: Option<&str>) -> Result<Request, Fail> {
         let t = self.tool(&c.tool).ok_or(Fail::Broken("no tool".into()))?;
         let mut all = t.fixed.clone();
         all.extend(c.args.iter().cloned());
@@ -487,26 +511,18 @@ impl Described {
         } else {
             Request::form(&url, &all)
         };
-        for (k, v) in &self.headers {
-            r = r.header(k, v);
-        }
-        if let Some(si) = &self.sign_in {
-            let key = cx
-                .vault
-                .get(self.app, "key")
-                .ok_or_else(|| self.signed_out("Not signed in yet"))?;
-            r = r.header(&si.header, &si.value.replace("{key}", &key));
-        }
-        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
-        match reply.status {
-            200..=299 => Json::parse(&reply.body).ok_or(Fail::Broken("unreadable answer".into())),
-            401 | 403 => {
-                cx.vault.forget(self.app);
-                Err(self.signed_out("The app no longer accepts the sign-in"))
+        // The file's plain headers (naming Fabric to the service) go to every web service;
+        // never to the phone.
+        if url.starts_with("https://") {
+            for (k, v) in &self.headers {
+                r = r.header(k, v);
             }
-            429 => Err(Fail::Wait(600)),
-            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
         }
+        let own = super::host(&url) == super::host(&self.base) && url.starts_with("https://");
+        if let (Some(si), Some(key), true) = (&self.sign_in, key, own) {
+            r = r.header(&si.header, &si.value.replace("{key}", key));
+        }
+        Ok(r)
     }
 
     /// Fill a template from one item of an answer and what the sign-in kept.
@@ -1041,11 +1057,8 @@ impl Source for Described {
         if key.len() < 8 || key.len() > 512 || !key.chars().all(|c| c.is_ascii_graphic()) {
             return Err(self.signed_out("That doesn't look like a key"));
         }
-        let t = self
-            .tool(&si.check)
-            .ok_or(Fail::Broken("no sign-in check".into()))?;
-        let r = Request::get(&format!("{}{}", self.base, t.path))
-            .header(&si.header, &si.value.replace("{key}", &key));
+        let check = self.check(&si.check, &[]).map_err(Fail::Broken)?;
+        let r = self.request(cx, &check, Some(&key))?;
         let reply = cx.net.send(&r).map_err(Fail::Broken)?;
         let j = (reply.status == 200)
             .then(|| Json::parse(&reply.body))

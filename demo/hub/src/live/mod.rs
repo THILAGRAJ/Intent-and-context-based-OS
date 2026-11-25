@@ -631,14 +631,14 @@ impl Runner {
 }
 
 /// The apps described as data (`demo/hub/apps`), built into the hub.
-pub const FILES: [(&str, &str); 4] = [
+pub const FILES: [(&str, &str); 5] = [
     ("splitwise", include_str!("../../apps/splitwise.json")),
     ("calendar", include_str!("../../apps/calendar.json")),
     ("alarms", include_str!("../../apps/alarms.json")),
     ("maps", include_str!("../../apps/maps.json")),
+    ("youtube", include_str!("../../apps/youtube.json")),
 ];
 
-/// The live apps this hub runs. A file that does not pass the rules is left out, loudly.
 /// The internet, when the hub runs without it (`FABRIC_OFFLINE`): every request fails.
 pub struct Offline;
 
@@ -648,6 +648,7 @@ impl Net for Offline {
     }
 }
 
+/// The live apps this hub runs. A file that does not pass the rules is left out, loudly.
 pub fn sources() -> Vec<Box<dyn Source>> {
     let mut out: Vec<Box<dyn Source>> = vec![];
     for (name, text) in FILES {
