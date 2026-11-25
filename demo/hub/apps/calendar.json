@@ -1,0 +1,44 @@
+{
+  "app": "Calendar",
+  "source": "your phone's own calendar",
+  "base": "phone://phone",
+  "light": "9b7bff",
+  "refresh": 120,
+  "importance": 3,
+  "fields": [
+    {"name": "events", "class": "personal"}
+  ],
+  "tools": [
+    {
+      "name": "today",
+      "about": "The next day of events on the phone's calendar",
+      "method": "GET", "path": "/calendar.today", "effect": "none"
+    },
+    {
+      "name": "add_event",
+      "about": "Open the phone's calendar with a new event filled in, for the person to save there. at is a 24-hour time like 15:00.",
+      "button": "Add to calendar",
+      "method": "POST", "path": "/calendar.add", "effect": "none",
+      "params": [
+        {"name": "title", "type": "text", "show": "Event"},
+        {"name": "at", "type": "text", "show": "At"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "today",
+      "read": "today",
+      "title": "{events.0.title} at {events.0.at}",
+      "empty": "Nothing more today",
+      "due": "events.0.in_secs",
+      "form": "agenda",
+      "keywords": ["calendar", "meeting", "event", "schedule", "remind"],
+      "each": "events",
+      "lines": [
+        {"text": "{at} {title}"}
+      ],
+      "model_sees": ["title", "at"]
+    }
+  ]
+}

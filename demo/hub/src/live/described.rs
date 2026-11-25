@@ -79,6 +79,10 @@ pub struct Show {
     filter: Option<Cond>,
     lines: Vec<(Option<Cond>, String)>,
     buttons: Vec<Button>,
+    /// Where in the answer the seconds to its deadline are (the next meeting, the alarm).
+    due: Option<String>,
+    /// The title when there is nothing to show, or the title cannot be filled.
+    empty: Option<String>,
     /// The only parts of each item the model may see (ADR 0006: Finance not by default,
     /// Personal minimised). Empty: the model sees nothing of this read.
     model_sees: Vec<String>,
@@ -176,8 +180,8 @@ impl Described {
         let j = Json::parse(file).ok_or("not JSON")?;
         let app = intern(&s(&j, "app").ok_or("no app")?);
         let base = s(&j, "base").ok_or("no base")?;
-        if !base.starts_with("https://") {
-            return Err("base must be https".into());
+        if !base.starts_with("https://") && !base.starts_with("phone://") {
+            return Err("base must be https, or the phone's own tools".into());
         }
         let mut tools = vec![];
         for t in arr(&j, "tools") {
@@ -244,6 +248,8 @@ impl Described {
                     })
                     .collect(),
                 model_sees: arr(v, "model_sees").iter().filter_map(text).collect(),
+                due: s(v, "due"),
+                empty: s(v, "empty"),
             })
             .collect();
         let sign_in = j.get("sign_in").map(|v| SignIn {
@@ -457,7 +463,11 @@ impl Described {
                     .iter()
                     .map(|(k, v)| Some((k.clone(), self.fill(cx, v, it)?)))
                     .collect();
-                if let (Some(label), Some(args)) = (label, args) {
+                // One label, one call: a second button with the same words is dropped, so
+                // a label can never stand for two calls with different effects.
+                if let (Some(label), Some(args)) = (label, args)
+                    && !actions.contains(&label)
+                {
                     match self.check(&b.tool, &args) {
                         Ok(call) => {
                             effects.push(self.effect(&call));
@@ -469,16 +479,27 @@ impl Described {
                 }
             }
         }
+        let title = self
+            .fill(cx, &sh.title, answer)
+            .or_else(|| sh.empty.clone())
+            .unwrap_or_else(|| self.app.to_string());
+        let due_in = sh
+            .due
+            .as_ref()
+            .and_then(|p| pick(answer, p))
+            .and_then(Json::num)
+            .filter(|n| *n >= 0.0)
+            .map(|n| n as u64);
         Facts {
             id: sh.id.clone(),
-            title: sh.title.clone(),
+            title,
             lines,
             actions,
             effects,
             form: sh.form,
             importance: self.importance,
             light: self.light,
-            due_in: None,
+            due_in,
             keywords: sh.keywords.clone(),
             asked_for: false,
         }

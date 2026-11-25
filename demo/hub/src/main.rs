@@ -186,8 +186,12 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair) {
     let model = ai::Ollama::from_env();
     thread::spawn(move || {
         loop {
+            let net = live::Router {
+                web: &live::Curl,
+                devices: &*hub,
+            };
             let cx = live::Cx {
-                net: &live::Curl,
+                net: &net,
                 vault: &vault,
                 model: model.as_ref().map(|m| m as &dyn live::Model),
                 now: now(),
@@ -219,6 +223,7 @@ fn serve(hub: &Hub, stream: TcpStream, me: &Keypair, keys: &Path) -> std::io::Re
     println!("device joined: {kind}");
     let result = loop {
         match recv(&mut link) {
+            Ok(Msg::Answer { id, status, body }) => hub.answer(id, status, body),
             Ok(Msg::Sealed { task, data }) if data.len() <= 4096 => {
                 hub.sealed(&task, data);
             }

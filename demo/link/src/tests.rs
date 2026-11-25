@@ -51,6 +51,23 @@ fn every_message_round_trips() {
         Msg::Input {
             text: "read my update".into(),
         },
+        Msg::Sealed {
+            task: "Splitwise/sign-in".into(),
+            data: vec![9; 60],
+        },
+        Msg::Call {
+            id: 3,
+            tool: "alarm.set".into(),
+            args: vec![
+                ("at".into(), "07:30".into()),
+                ("label".into(), "Run".into()),
+            ],
+        },
+        Msg::Answer {
+            id: 3,
+            status: 200,
+            body: "{\"set\":\"07:30\"}".into(),
+        },
     ] {
         let mut buf = vec![];
         send(&mut buf, &m).unwrap();
@@ -62,7 +79,7 @@ fn every_message_round_trips() {
 fn rejects_bad_frames() {
     assert!(recv(&mut &[0u8, 0, 0, 0][..]).is_err(), "empty frame");
     assert!(recv(&mut &[0xffu8, 0, 0, 0][..]).is_err(), "too large");
-    assert!(Msg::decode(&[9]).is_err(), "unknown type");
+    assert!(Msg::decode(&[99]).is_err(), "unknown type");
     assert!(Msg::decode(&[INPUT, 0, 5, b'a']).is_err(), "truncated");
     assert!(Msg::decode(&[INPUT, 0, 1, b'a', 0]).is_err(), "trailing");
     assert!(Msg::decode(&[INPUT, 0, 1, 0xff]).is_err(), "bad utf-8");

@@ -4,7 +4,8 @@
 //! The shell is as thin as Android allows: Android's own `NativeActivity` loads this
 //! library, hands it a window and an input queue, and everything else is the shared device
 //! core (`fabric_device`): the secure link to the hub, the Rust renderer, transitions and
-//! ripples. There is no Java or Kotlin code. The same core runs on the Linux device images,
+//! ripples. There is no Java or Kotlin code: the phone's calendar and alarms are reached
+//! through JNI to Android's own framework classes (`jni`, `tools`). The same core runs on the Linux device images,
 //! so a phone with Fabric as its whole OS stays possible later.
 //!
 //! Settings are dropped into the app's shared files folder on the phone,
@@ -20,6 +21,12 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "android")]
 mod activity;
+// The phone's own tools, through JNI to Android's framework. They build everywhere so the
+// pure parts are tested on the hub's computer; only Android calls them.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod jni;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod tools;
 
 /// A renderer pixel (0xRRGGBB) as an RGBX_8888 window pixel (bytes R, G, B, X in memory).
 pub fn rgbx(p: u32) -> u32 {

@@ -113,6 +113,15 @@ pub enum Msg {
     /// Device to hub: the person's answer to an app's sign-in question (`task`), sealed on
     /// the device to the hub's key (`fabric_secure::seal`), so only the hub's vault opens it.
     Sealed { task: String, data: Vec<u8> },
+    /// Hub to device: call one of the device's own tools (the phone's calendar, alarms),
+    /// with named text arguments. The device answers with `Answer` and the same `id`.
+    Call {
+        id: u32,
+        tool: String,
+        args: Vec<(String, String)>,
+    },
+    /// Device to hub: a tool's answer, an HTTP-like status and a JSON body.
+    Answer { id: u32, status: u16, body: String },
 }
 
 const HELLO: u8 = 1;
@@ -121,6 +130,8 @@ const SCREEN: u8 = 3;
 const INPUT: u8 = 4;
 const IMAGE: u8 = 5;
 const SEALED: u8 = 6;
+const CALL: u8 = 7;
+const ANSWER: u8 = 8;
 
 #[derive(Default)]
 struct Enc(Vec<u8>);
@@ -279,6 +290,22 @@ impl Msg {
                 e.str(task);
                 e.bytes(data);
             }
+            Msg::Call { id, tool, args } => {
+                e.u8(CALL);
+                e.u32(*id);
+                e.str(tool);
+                let flat: Vec<String> = args
+                    .iter()
+                    .flat_map(|(k, v)| [k.clone(), v.clone()])
+                    .collect();
+                e.strs(&flat);
+            }
+            Msg::Answer { id, status, body } => {
+                e.u8(ANSWER);
+                e.u32(*id);
+                e.u16(*status);
+                e.bytes(body.as_bytes());
+            }
         }
         e.0
     }
@@ -312,6 +339,22 @@ impl Msg {
             SEALED => Msg::Sealed {
                 task: d.str()?,
                 data: d.bytes()?,
+            },
+            CALL => {
+                let (id, tool, flat) = (d.u32()?, d.str()?, d.strs()?);
+                if flat.len() % 2 != 0 {
+                    return Err(bad("odd tool arguments"));
+                }
+                let args = flat
+                    .chunks(2)
+                    .map(|p| (p[0].clone(), p[1].clone()))
+                    .collect();
+                Msg::Call { id, tool, args }
+            }
+            ANSWER => Msg::Answer {
+                id: d.u32()?,
+                status: d.u16()?,
+                body: String::from_utf8(d.bytes()?).map_err(|_| bad("answer not UTF-8"))?,
             },
             t => return Err(bad(&format!("unknown message type {t}"))),
         };

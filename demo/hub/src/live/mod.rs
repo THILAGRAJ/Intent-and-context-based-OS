@@ -78,6 +78,69 @@ pub trait Net: Sync {
     fn send(&self, r: &Request) -> Result<Reply, String>;
 }
 
+/// Tools a linked device offers (the phone's calendar and alarms), called over the link.
+pub trait Devices: Sync {
+    fn call(&self, kind: &str, tool: &str, args: Vec<(String, String)>) -> Result<Reply, String>;
+}
+
+/// The way out for every app: `https://` goes to the internet, `phone://phone/<tool>` to
+/// the linked phone's own tools, with the same arguments a web request would carry.
+pub struct Router<'a> {
+    pub web: &'a dyn Net,
+    pub devices: &'a dyn Devices,
+}
+
+impl Net for Router<'_> {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        let Some(rest) = r.url.strip_prefix("phone://") else {
+            return self.web.send(r);
+        };
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (kind, tool) = path.split_once('/').ok_or("no tool")?;
+        let form = if r.method == "POST" {
+            r.body.as_deref().unwrap_or("")
+        } else {
+            query
+        };
+        let args = form
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.split_once('='))
+            .map(|(k, v)| (decode(k), decode(v)))
+            .collect();
+        self.devices.call(kind, tool, args)
+    }
+}
+
+/// The reverse of `encode`.
+pub fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (
+            b[i],
+            b.get(i + 1).copied().and_then(hex),
+            b.get(i + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b'+', _, _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Percent-encoding for URLs and form bodies.
 pub fn encode(s: &str) -> String {
     let mut out = String::new();
@@ -511,7 +574,11 @@ impl Runner {
 }
 
 /// The apps described as data (`demo/hub/apps`), built into the hub.
-pub const FILES: [(&str, &str); 1] = [("splitwise", include_str!("../../apps/splitwise.json"))];
+pub const FILES: [(&str, &str); 3] = [
+    ("splitwise", include_str!("../../apps/splitwise.json")),
+    ("calendar", include_str!("../../apps/calendar.json")),
+    ("alarms", include_str!("../../apps/alarms.json")),
+];
 
 /// The live apps this hub runs. A file that does not pass the rules is left out, loudly.
 pub fn sources() -> Vec<Box<dyn Source>> {

@@ -6,7 +6,9 @@ Fabric connects to real apps without code per app. Each app with a web API is on
 - **Sign-in**: what to ask, which header carries the key, the call that checks it, and which non-secret facts to keep (for example the person's own user id).
 - **Show**: which read becomes which activity, its lines, the buttons each item offers (as tool calls with values filled from the answer), and `model_sees`, the only parts the AI model may see.
 
-Apps that ship an official MCP server (Swiggy) connect over MCP directly, using the same tools and rules. The few apps that are not web APIs (Telegram's own protocol, and the phone's calendar and alarms) plug into the same base (`live/mod.rs`) with a small amount of code.
+Apps that ship an official MCP server (Swiggy) connect over MCP directly, using the same tools and rules. **The phone offers its own tools** too: its calendar and alarms (`demo/android/src/tools.rs`, reached through JNI with no Java or Kotlin) answer `Msg::Call` over the secure link, so `calendar.json` and `alarms.json` are data files with `base: phone://phone` like any web app. Telegram's own protocol is the one app that needs code of its own, and it plugs into the same base (`live/mod.rs`).
+
+Adding an event opens the phone's calendar with the event filled in, and the person saves it there. Setting an alarm goes to the phone's own Clock app. Reading the calendar asks for the Calendar permission once.
 
 ## Who decides what
 
