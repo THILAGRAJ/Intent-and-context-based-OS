@@ -512,6 +512,9 @@ pub trait Source: Send {
     fn sign_in(&mut self, cx: &Cx, answer: &str) -> Result<(), Fail>;
 }
 
+/// How soon a look that broke is tried again.
+pub const RETRY_SECS: u64 = 30;
+
 /// The activity id of an app's sign-in question.
 pub const SIGN_IN: &str = "sign-in";
 
@@ -588,6 +591,9 @@ impl Runner {
                     continue;
                 }
                 Err(Fail::Broken(e)) => {
+                    // A broken answer (the phone not linked yet, the network down) is
+                    // tried again soon, not after the app's whole refresh time.
+                    s.next = cx.now + s.every.min(RETRY_SECS);
                     eprintln!("{}: {e}", s.app);
                     continue;
                 }

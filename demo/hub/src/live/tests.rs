@@ -775,3 +775,37 @@ fn a_route_is_fitted_into_the_square_the_painter_draws() {
     assert!(fit_route(&[(77.0, 12.0)]).is_empty());
     assert!(fit_route(&[(f64::NAN, 1.0), (2.0, 400.0)]).is_empty());
 }
+
+#[test]
+fn an_app_that_could_not_be_reached_is_tried_again_soon() {
+    let hub = crate::hub::Hub::new(Moment::default());
+    let phone = Phone(Mutex::new(vec![]));
+    let v = vault("retry");
+    let board = Board(Mutex::new(Moment::default()));
+    let mut runner = Runner::new(vec![Box::new(phone_app("alarms"))]);
+    let mut at = |now, devices: &dyn Devices| {
+        let n = Router {
+            web: &Offline,
+            devices,
+        };
+        let cx = Cx {
+            net: &n,
+            vault: &v,
+            model: None,
+            here: None,
+            now,
+        };
+        runner.look(&cx, &board);
+    };
+    // No phone yet: nothing to show, and the alarms are not left for their whole 300 s.
+    at(100, &hub);
+    at(100 + RETRY_SECS, &phone);
+    assert_eq!(
+        phone.0.lock().unwrap().len(),
+        1,
+        "asked again once the phone is there"
+    );
+    // Once answered, the app's own refresh time holds.
+    at(100 + 2 * RETRY_SECS, &phone);
+    assert_eq!(phone.0.lock().unwrap().len(), 1);
+}
