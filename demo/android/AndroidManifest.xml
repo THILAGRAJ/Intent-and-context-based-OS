@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Fabric on an Android phone: Android's own NativeActivity loads libfabric_android.so.
-     There is no Java or Kotlin code (hasCode="false"). -->
+     There is no Java or Kotlin code (hasCode="false"); Android's framework is reached
+     through JNI. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.fabric.phone" android:versionCode="1" android:versionName="0.1">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Today's events, read for the hub; asked for once, on first use. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Setting an alarm in the phone's own Clock app. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <application android:label="Fabric" android:hasCode="false">
         <activity android:name="android.app.NativeActivity" android:exported="true"
             android:screenOrientation="portrait"

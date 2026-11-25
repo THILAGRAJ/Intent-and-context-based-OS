@@ -240,7 +240,9 @@ impl Moment {
                         t.importance = f.importance;
                         t.form = f.form;
                         if let Some(s) = f.due_in {
-                            t.due_in(now, s);
+                            // Keep the bar's full length from when the deadline first showed.
+                            t.deadline = Some(now + s);
+                            t.window = t.window.max(s);
                         }
                         if f.asked_for {
                             t.last_touch = Some(now);

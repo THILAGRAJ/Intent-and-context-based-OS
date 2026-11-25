@@ -3,7 +3,7 @@
 //! stable NDK C API is used (libandroid, liblog).
 
 use crate::{adopt_keys, key_text, rgbx, settings};
-use fabric_device::{App, Display, Event, Fit, Link, Pairing, connect_forever};
+use fabric_device::{App, Display, Event, Fit, Link, Pairing, Tools, connect_forever};
 use fabric_render::{Hit, canvas::Canvas, logical_size};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs;
@@ -248,6 +248,7 @@ fn run(shared: PathBuf, private: PathBuf) {
     let (tx, rx) = channel();
     let link = Link::default();
     app.set_hub(pairing.hub);
+    app.set_tools(Box::new(PhoneTools { jni: None }));
     connect_forever(hub, pairing, "phone".into(), link.clone(), tx);
     app.run(&mut window, &link, &rx);
 }
@@ -491,4 +492,33 @@ extern "C" fn input_ready(_fd: c_int, _events: c_int, q: *mut c_void) -> c_int {
         unsafe { AInputQueue_finishEvent(q, e, c_int::from(handled)) };
     }
     1
+}
+
+/// The phone's calendar and alarms, offered to the hub (see `tools`). JNI is attached to
+/// the device core's own thread on the first call.
+struct PhoneTools {
+    jni: Option<crate::jni::Jni>,
+}
+
+impl Tools for PhoneTools {
+    fn call(&mut self, tool: &str, args: &[(String, String)]) -> (u16, String) {
+        let g = ACTIVITY.lock().unwrap();
+        let Some(Act(a)) = g.as_ref() else {
+            return (503, "{}".into());
+        };
+        // SAFETY: the activity stays valid while ACTIVITY's lock is held (see `destroyed`).
+        let (vm, clazz) = unsafe { ((**a).vm, (**a).clazz) };
+        if self.jni.is_none() {
+            // SAFETY: `vm` is the app's JavaVM and `clazz` the live activity object.
+            self.jni = unsafe { crate::jni::Jni::attach(vm, clazz) };
+        }
+        match self.jni.as_mut() {
+            Some(j) => {
+                // Android may have made a new activity since the last call.
+                j.activity = clazz;
+                crate::tools::call(j, tool, args)
+            }
+            None => (503, "{}".into()),
+        }
+    }
 }

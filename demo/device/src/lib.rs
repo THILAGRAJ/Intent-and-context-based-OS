@@ -151,6 +151,14 @@ pub struct App {
     sealing: Option<(String, Vec<u8>)>,
     /// A sealed sign-in ready to go to the hub.
     sealed: Option<Msg>,
+    /// What this device itself offers the hub (a phone's calendar and alarms).
+    tools: Option<Box<dyn Tools>>,
+}
+
+/// The tools a device offers the hub: each call gets an HTTP-like status and a JSON body.
+/// The device only answers; the hub's rules decide when a tool is called.
+pub trait Tools {
+    fn call(&mut self, tool: &str, args: &[(String, String)]) -> (u16, String);
 }
 
 /// A frame slower than this, many times in a row, turns costly effects off.
@@ -192,6 +200,7 @@ impl App {
             hub: None,
             sealing: None,
             sealed: None,
+            tools: None,
         }
     }
 
@@ -199,6 +208,16 @@ impl App {
     pub fn run(mut self, screen: &mut dyn Display, link: &Link, rx: &Receiver<Msg>) {
         loop {
             while let Ok(m) = rx.try_recv() {
+                if let Msg::Call { id, tool, args } = m {
+                    let (status, body) = match self.tools.as_mut() {
+                        Some(t) => t.call(&tool, &args),
+                        None => (404, "{}".into()),
+                    };
+                    if let Some(s) = link.lock().unwrap().as_mut() {
+                        let _ = send(s, &Msg::Answer { id, status, body });
+                    }
+                    continue;
+                }
                 self.on_msg(m);
             }
             while let Some(e) = screen.poll() {
@@ -368,6 +387,11 @@ impl App {
     /// The hub this device is paired with, so sign-ins can be sealed to it.
     pub fn set_hub(&mut self, key: [u8; 32]) {
         self.hub = Some(key);
+    }
+
+    /// Offer this device's own tools to the hub.
+    pub fn set_tools(&mut self, tools: Box<dyn Tools>) {
+        self.tools = Some(tools);
     }
 
     /// A sealed sign-in to send to the hub, once the person pressed Enter.

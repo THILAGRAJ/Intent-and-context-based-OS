@@ -510,3 +510,124 @@ fn a_sign_in_answer_counts_only_right_after_touching_its_question() {
     assert_eq!(m.answering(110), Some(("Splitwise", "Splitwise/sign-in")));
     assert_eq!(m.answering(100 + crate::moment::ASK_SECS + 1), None);
 }
+
+/// A phone that answers tool calls, remembering what it was asked.
+type Asked = Vec<(String, String, Vec<(String, String)>)>;
+struct Phone(Mutex<Asked>);
+
+impl Devices for Phone {
+    fn call(&self, kind: &str, tool: &str, args: Vec<(String, String)>) -> Result<Reply, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((kind.into(), tool.into(), args));
+        let body = match tool {
+            "calendar.today" => {
+                r#"{"allowed":true,"events":[{"title":"Standup","at":"10:00","in_secs":1500,"place":"Room 4B","all_day":false},
+                {"title":"Lunch with Neha","at":"13:00","in_secs":12300,"place":"","all_day":false}]}"#
+            }
+            "alarm.next" => r#"{"alarms":[]}"#,
+            _ => r#"{"set":"06:30"}"#,
+        };
+        Ok(Reply {
+            status: 200,
+            body: body.into(),
+        })
+    }
+}
+
+fn phone_app(name: &str) -> Described {
+    let f = FILES.iter().find(|(n, _)| *n == name).unwrap().1;
+    Described::parse(f).expect("phone app files pass the rules")
+}
+
+#[test]
+fn the_phones_calendar_and_alarms_are_data_files_too() {
+    let phone = Phone(Mutex::new(vec![]));
+    let n = Router {
+        web: &net(vec![]),
+        devices: &phone,
+    };
+    let v = vault("phone");
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    let mut cal = phone_app("calendar");
+    let Change::Show(f) = &cal.look(&cx).unwrap()[0] else {
+        panic!()
+    };
+    assert_eq!(f.title, "Standup at 10:00");
+    assert_eq!(f.lines, vec!["10:00 Standup", "13:00 Lunch with Neha"]);
+    assert_eq!(f.due_in, Some(1500), "the next meeting grows as it nears");
+    let mut alarms = phone_app("alarms");
+    let Change::Show(f) = &alarms.look(&cx).unwrap()[0] else {
+        panic!()
+    };
+    assert_eq!(f.title, "No alarm set");
+    assert_eq!(f.due_in, None);
+    // A drafted alarm goes to the phone as a tool call with its arguments, decoded.
+    let call = alarms
+        .check(
+            "set_alarm",
+            &[
+                ("at".into(), "06:30".into()),
+                ("label".into(), "Run & gym".into()),
+            ],
+        )
+        .unwrap();
+    assert_eq!(alarms.shown(&call), vec!["At: 06:30", "For: Run & gym"]);
+    let model = Scripted(
+        r#"{"tool":"set_alarm","what":"6:30 for the run","args":{"at":"06:30","label":"Run & gym"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        model: Some(&model),
+        ..cx
+    };
+    alarms.look(&cx).unwrap();
+    alarms
+        .act(
+            &cx,
+            "next",
+            &JobKind::Words("wake me at 6:30 for the run".into()),
+        )
+        .unwrap();
+    alarms
+        .act(
+            &cx,
+            "draft",
+            &JobKind::Action("Set alarm 6:30 for the run".into()),
+        )
+        .unwrap();
+    let asked = phone.0.lock().unwrap();
+    let set = asked.iter().find(|(_, t, _)| t == "alarm.set").unwrap();
+    assert_eq!(set.0, "phone");
+    assert_eq!(
+        set.2,
+        vec![
+            ("at".into(), "06:30".into()),
+            ("label".into(), "Run & gym".into())
+        ]
+    );
+}
+
+#[test]
+fn percent_decoding_reverses_encoding() {
+    for s in ["Run & gym", "₹600 for dinner", "a=b?c/d"] {
+        assert_eq!(decode(&encode(s)), s);
+    }
+}
+
+#[test]
+fn a_tool_call_with_no_phone_linked_fails_at_once() {
+    let hub = crate::hub::Hub::new(Moment::default());
+    let t = std::time::Instant::now();
+    let r = Devices::call(&hub, "phone", "alarm.next", vec![]);
+    assert_eq!(r, Err("no phone linked".into()));
+    assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    // A stray answer nobody waits for is dropped.
+    hub.answer(77, 200, "{}".into());
+}

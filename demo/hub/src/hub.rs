@@ -34,7 +34,20 @@ struct Device {
 
 pub struct Hub {
     inner: Mutex<Inner>,
+    /// Tool calls sent to devices, waiting for their answers (kept apart from `inner`, so
+    /// the hub is never locked while a device answers).
+    calls: Mutex<Calls>,
+    answered: std::sync::Condvar,
 }
+
+#[derive(Default)]
+struct Calls {
+    next: u32,
+    waiting: std::collections::HashMap<u32, Option<crate::live::Reply>>,
+}
+
+/// How long a device may take to answer a tool call.
+const CALL_SECS: u64 = 10;
 
 struct Inner {
     /// Every validated app description; it decides what each action does.
@@ -56,6 +69,17 @@ impl Hub {
                 moment,
                 jobs: None,
             }),
+            calls: Mutex::new(Calls::default()),
+            answered: std::sync::Condvar::new(),
+        }
+    }
+
+    /// A device's answer to a tool call; an answer nobody waits for is dropped.
+    pub fn answer(&self, id: u32, status: u16, body: String) {
+        let mut c = self.calls.lock().unwrap();
+        if let Some(slot) = c.waiting.get_mut(&id) {
+            *slot = Some(crate::live::Reply { status, body });
+            self.answered.notify_all();
         }
     }
 
@@ -414,5 +438,46 @@ impl crate::live::Sink for Hub {
         let mut g = self.inner.lock().unwrap();
         g.moment.show(app, &changes, now());
         Self::refresh(&mut g);
+    }
+}
+
+impl crate::live::Devices for Hub {
+    /// Call a tool on the first linked device of `kind`, and wait for its answer.
+    fn call(
+        &self,
+        kind: &str,
+        tool: &str,
+        args: Vec<(String, String)>,
+    ) -> Result<crate::live::Reply, String> {
+        let id = {
+            let mut c = self.calls.lock().unwrap();
+            c.next = c.next.wrapping_add(1);
+            let id = c.next;
+            c.waiting.insert(id, None);
+            id
+        };
+        let sent = {
+            let mut g = self.inner.lock().unwrap();
+            let msg = Msg::Call {
+                id,
+                tool: tool.into(),
+                args,
+            };
+            g.devices
+                .iter_mut()
+                .find(|d| d.kind == kind)
+                .map(|d| send(&mut d.stream, &msg).is_ok())
+        };
+        let c = self.calls.lock().unwrap();
+        let wait = std::time::Duration::from_secs(if sent == Some(true) { CALL_SECS } else { 0 });
+        let (mut c, _) = self
+            .answered
+            .wait_timeout_while(c, wait, |c| c.waiting.get(&id).is_some_and(Option::is_none))
+            .unwrap();
+        let r = c.waiting.remove(&id).flatten();
+        if sent != Some(true) {
+            return Err(format!("no {kind} linked"));
+        }
+        r.ok_or_else(|| format!("the {kind} did not answer"))
     }
 }

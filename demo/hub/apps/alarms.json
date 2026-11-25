@@ -1,0 +1,40 @@
+{
+  "app": "Alarms",
+  "source": "your phone's own clock",
+  "base": "phone://phone",
+  "light": "ffcf5a",
+  "refresh": 300,
+  "importance": 1,
+  "fields": [
+    {"name": "alarms", "class": "personal"}
+  ],
+  "tools": [
+    {
+      "name": "next",
+      "about": "The next alarm set on the phone",
+      "method": "GET", "path": "/alarm.next", "effect": "none"
+    },
+    {
+      "name": "set_alarm",
+      "about": "Set an alarm in the phone's clock. at is a 24-hour time like 06:30; label is optional.",
+      "button": "Set alarm",
+      "method": "POST", "path": "/alarm.set", "effect": "none",
+      "params": [
+        {"name": "at", "type": "text", "show": "At"},
+        {"name": "label", "type": "text", "optional": true, "show": "For"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "next",
+      "read": "next",
+      "title": "Alarm at {alarms.0.at}",
+      "empty": "No alarm set",
+      "due": "alarms.0.in_secs",
+      "form": "info",
+      "keywords": ["alarm", "wake"],
+      "model_sees": []
+    }
+  ]
+}
