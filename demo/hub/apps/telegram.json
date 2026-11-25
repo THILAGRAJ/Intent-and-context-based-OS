@@ -1,0 +1,103 @@
+{
+  "app": "Telegram",
+  "source": "your own Telegram account, through Telegram's library on the hub",
+  "base": "td://telegram",
+  "light": "2aabee",
+  "refresh": 60,
+  "importance": 3,
+  "fields": [
+    {"name": "messages", "class": "personal"}
+  ],
+  "sign_in": {
+    "question": "Connect your Telegram",
+    "help": "At my.telegram.org, open API development tools and make an app (its name must not say Telegram). Then touch here and type its api_id, a space, and its api_hash",
+    "parts": ["api_id", "api_hash"],
+    "state": "getAuthorizationState",
+    "ready": "authorizationStateReady",
+    "steps": [
+      {
+        "state": "authorizationStateWaitTdlibParameters",
+        "send": {"@type": "setTdlibParameters", "api_id": "{api_id}", "api_hash": "{api_hash}"}
+      },
+      {
+        "state": "authorizationStateWaitPhoneNumber",
+        "question": "Your Telegram phone number",
+        "help": "With the country code, like +91 98765 43210",
+        "send": {"@type": "setAuthenticationPhoneNumber", "phone_number": "{answer}"}
+      },
+      {
+        "state": "authorizationStateWaitCode",
+        "question": "The code Telegram just sent you",
+        "help": "It comes in your Telegram app or by SMS. Type it only here",
+        "send": {"@type": "checkAuthenticationCode", "code": "{answer}"}
+      },
+      {
+        "state": "authorizationStateWaitPassword",
+        "question": "Your Telegram two-step password",
+        "help": "The one you set in Telegram's privacy settings",
+        "send": {"@type": "checkAuthenticationPassword", "password": "{answer}"}
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chats",
+      "about": "The person's latest chats, as ids",
+      "method": "TD", "path": "/getChats", "effect": "none",
+      "fixed": {"chat_list.@type": "chatListMain", "limit": "12"}
+    },
+    {
+      "name": "chat",
+      "about": "One chat, with its last message",
+      "method": "TD", "path": "/getChat", "effect": "none",
+      "params": [{"name": "chat_id", "type": "integer"}]
+    },
+    {
+      "name": "history",
+      "about": "The latest messages of one chat. chat_id is the chat's id",
+      "method": "TD", "path": "/getChatHistory", "effect": "none", "ask": true,
+      "fixed": {"from_message_id": "0", "offset": "0", "limit": "10", "only_local": "false"},
+      "params": [{"name": "chat_id", "type": "integer"}]
+    },
+    {
+      "name": "send",
+      "about": "Send a message to one chat. chat_id is the chat's id; the text is the message, in the person's words",
+      "method": "TD", "path": "/sendMessage", "effect": "send", "button": "Send",
+      "fixed": {"input_message_content.@type": "inputMessageText", "input_message_content.text.@type": "formattedText"},
+      "params": [
+        {"name": "chat_id", "type": "integer"},
+        {"name": "input_message_content.text.text", "type": "text", "show": "Message"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "chats",
+      "read": "chats",
+      "each": "chat_ids",
+      "expand": {"read": "chat", "args": {"chat_id": "{item}"}},
+      "where": "unread_count > 0",
+      "title": "Telegram",
+      "empty": "No new messages",
+      "form": "message",
+      "keywords": ["telegram", "message", "chat", "reply"],
+      "lines": [
+        {"when": "last_message.content.@type == messageText", "text": "{title}: {last_message.content.text.text}"},
+        {"text": "{title}: something new"}
+      ],
+      "max": 4,
+      "model_sees": ["id", "title"]
+    },
+    {
+      "id": "history",
+      "read": "history",
+      "on_ask": true,
+      "each": "messages",
+      "title": "Telegram chat",
+      "form": "message",
+      "keywords": ["telegram", "chat"],
+      "lines": [{"text": "{content.text.text}"}],
+      "max": 6
+    }
+  ]
+}

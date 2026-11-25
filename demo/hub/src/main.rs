@@ -190,15 +190,21 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     hub.go_live(runner.descriptions(), tx);
+    let td_dir = vault.join("telegram");
     let vault = live::Vault::new(vault, me);
     let model = ai::Ollama::from_env();
     thread::spawn(move || {
+        // Telegram's local data on the hub, encrypted with a key of the hub's own.
+        let td = online.then(|| live::td::TdJson::new(&td_dir, &td_key(&vault)));
         let mut here: (Option<(f64, f64)>, u64) = (None, 0);
         loop {
             let web: &dyn live::Net = if online { &live::Curl } else { &live::Offline };
             let net = live::Router {
                 web,
                 devices: &*hub,
+                td: td
+                    .as_ref()
+                    .map_or(&live::Offline as &dyn live::Net, |t| t as &dyn live::Net),
             };
             // Where the person is, from the phone, at most every half minute.
             if now() >= here.1 + 30 {
@@ -218,6 +224,22 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
             }
         }
     });
+}
+
+/// The key Telegram's data on the hub is encrypted with: made once, kept in the vault
+/// apart from Telegram's sign-in, so signing out never loses it.
+fn td_key(vault: &live::Vault) -> [u8; 32] {
+    if let Some(k) = vault
+        .get("tdlib", "key")
+        .and_then(|h| keyring::from_hex(&h))
+    {
+        return k;
+    }
+    let k = fabric_secure::random::<32>().expect("system randomness");
+    if let Err(e) = vault.set("tdlib", "key", &keyring::to_hex(&k)) {
+        eprintln!("could not keep Telegram's data key: {e}");
+    }
+    k
 }
 
 /// One device's link: `Hello` first, then inputs until it disconnects.

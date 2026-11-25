@@ -19,6 +19,7 @@
 
 pub mod described;
 pub mod mcp;
+pub mod td;
 
 use crate::apps::describe::Description;
 use crate::replay::intern;
@@ -87,14 +88,20 @@ pub trait Devices: Sync {
 }
 
 /// The way out for every app: `https://` goes to the internet, `phone://phone/<tool>` to
-/// the linked phone's own tools, with the same arguments a web request would carry.
+/// the linked phone's own tools, with the same arguments a web request would carry, and
+/// `td://` to TDLib on the hub.
 pub struct Router<'a> {
     pub web: &'a dyn Net,
     pub devices: &'a dyn Devices,
+    /// TDLib on the hub (`td://telegram/<function>`).
+    pub td: &'a dyn Net,
 }
 
 impl Net for Router<'_> {
     fn send(&self, r: &Request) -> Result<Reply, String> {
+        if r.url.starts_with("td://") {
+            return self.td.send(r);
+        }
         let Some(rest) = r.url.strip_prefix("phone://") else {
             return self.web.send(r);
         };
@@ -643,13 +650,14 @@ impl Runner {
 }
 
 /// The apps described as data (`demo/hub/apps`), built into the hub.
-pub const FILES: [(&str, &str); 6] = [
+pub const FILES: [(&str, &str); 7] = [
     ("splitwise", include_str!("../../apps/splitwise.json")),
     ("calendar", include_str!("../../apps/calendar.json")),
     ("alarms", include_str!("../../apps/alarms.json")),
     ("maps", include_str!("../../apps/maps.json")),
     ("youtube", include_str!("../../apps/youtube.json")),
     ("twitch", include_str!("../../apps/twitch.json")),
+    ("telegram", include_str!("../../apps/telegram.json")),
 ];
 
 /// The internet, when the hub runs without it (`FABRIC_OFFLINE`): every request fails.

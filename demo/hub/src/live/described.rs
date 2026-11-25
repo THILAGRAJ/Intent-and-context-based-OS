@@ -120,6 +120,9 @@ pub struct Show {
     due: Option<String>,
     /// Titles tried in order when the title cannot be filled (nothing to show).
     empty: Vec<String>,
+    /// Each item is an id to read in full with this read (`{item}` in its arguments): a
+    /// list of chats gives only their ids.
+    expand: Option<(String, Vec<(String, String)>)>,
     /// The only parts of each item the model may see (ADR 0006: Finance not by default,
     /// Personal minimised). Empty: the model sees nothing of this read.
     model_sees: Vec<String>,
@@ -137,6 +140,23 @@ pub struct SignIn {
     exchange: Option<Exchange>,
     check: String,
     keep: Vec<(String, String)>,
+    /// A sign-in that is a conversation (TDLib): the call that says where it stands, the
+    /// answer that means signed in, and what each other answer needs.
+    state: String,
+    ready: String,
+    steps: Vec<Step>,
+}
+
+/// One point of a conversational sign-in: in `state`, send `send` (filled from what was
+/// typed at the start, and `{answer}`: what the person types to `question`, never kept).
+/// A step without a question is the hub's own to take.
+#[derive(Clone, Debug)]
+pub struct Step {
+    state: String,
+    question: Option<String>,
+    help: String,
+    function: String,
+    send: Vec<(String, String)>,
 }
 
 /// Turn typed credentials into a token: a form POSTed to `url` (https), filled from the
@@ -274,8 +294,9 @@ impl Described {
         {
             return Err("an MCP server must be https, on the app's own host".into());
         }
-        if !base.starts_with("https://") && !base.starts_with("phone://") {
-            return Err("base must be https, or the phone's own tools".into());
+        let td = base.starts_with("td://");
+        if !base.starts_with("https://") && !base.starts_with("phone://") && !td {
+            return Err("base must be https, the phone's own tools, or TDLib".into());
         }
         let mut tools = vec![];
         for t in arr(&j, "tools") {
@@ -283,6 +304,8 @@ impl Described {
             let method = match s(t, "method").as_deref() {
                 Some("GET") => "GET",
                 Some("POST") => "POST",
+                // A TDLib function (`path` names it), only in a TDLib app.
+                Some("TD") if td => "TD",
                 _ => return Err(format!("{name}: method must be GET or POST")),
             };
             let mut params = vec![];
@@ -321,7 +344,9 @@ impl Described {
                     Some("forget") => Some(Local::Forget),
                     _ => None,
                 },
-                ask: t.get("ask") == Some(&Json::Bool(true)) && method == "GET",
+                ask: t.get("ask") == Some(&Json::Bool(true))
+                    && (method == "GET"
+                        || (method == "TD" && s(t, "effect").as_deref() == Some("none"))),
                 defaults: pairs(t.get("defaults")),
                 params,
                 name,
@@ -353,6 +378,9 @@ impl Described {
                 on_ask: v.get("on_ask") == Some(&Json::Bool(true)),
                 root_buttons: buttons(v.get("root_buttons")),
                 route: s(v, "route"),
+                expand: v
+                    .get("expand")
+                    .and_then(|e| Some((s(e, "read")?, pairs(e.get("args"))))),
                 max: v.get("max").and_then(Json::num).map_or(4, |n| n as usize),
             })
             .collect();
@@ -388,6 +416,24 @@ impl Described {
                     exchange,
                     check: s(v, "check").unwrap_or_default(),
                     keep: pairs(v.get("keep")),
+                    state: s(v, "state").unwrap_or_default(),
+                    ready: s(v, "ready").unwrap_or_default(),
+                    steps: arr(v, "steps")
+                        .iter()
+                        .map(|st| {
+                            let mut send = pairs(st.get("send"));
+                            let at = send.iter().position(|(k, _)| k == "@type");
+                            let function =
+                                at.map(|i| send.remove(i).1).ok_or("a step sends nothing")?;
+                            Ok(Step {
+                                state: s(st, "state").ok_or("a step without a state")?,
+                                question: s(st, "question"),
+                                help: s(st, "help").unwrap_or_default(),
+                                function,
+                                send,
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
                 })
             }
         };
@@ -573,7 +619,8 @@ impl Described {
                 .ok_or(format!("{tool}: no {k}"))?;
             let ok = match p.kind {
                 Kind::Text => !v.trim().is_empty() && v.len() <= 200,
-                Kind::Integer => v.parse::<u64>().is_ok(),
+                // Whole numbers, below zero too (a Telegram group's id).
+                Kind::Integer => v.parse::<i64>().is_ok(),
                 Kind::Decimal => v.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0),
                 Kind::Bool => v == "true" || v == "false",
             };
@@ -645,6 +692,14 @@ impl Described {
         }
         match reply.status {
             200..=299 => Json::parse(&reply.body).ok_or(Fail::Broken("unreadable answer".into())),
+            // A conversational sign-in starts over where it stands (the account signed out
+            // elsewhere); what was typed at the start still holds.
+            401 | 403 if own && self.sign_in.as_ref().is_some_and(|s| !s.steps.is_empty()) => {
+                Err(self
+                    .creds(cx)
+                    .err()
+                    .unwrap_or(self.signed_out("Signed out")))
+            }
             401 | 403 if own => {
                 cx.vault.forget(self.app);
                 Err(self.signed_out("The app no longer accepts the sign-in"))
@@ -660,6 +715,9 @@ impl Described {
             return Ok(vec![]);
         };
         let all = cx.vault.all(self.app);
+        if !si.steps.is_empty() {
+            return self.converse(cx, si, all);
+        }
         let filled = si
             .headers
             .iter()
@@ -667,6 +725,138 @@ impl Described {
         match filled && !all.is_empty() {
             true => Ok(all),
             false => Err(self.signed_out("Not signed in yet")),
+        }
+    }
+
+    /// The person's answer to the question the sign-in stands at (a phone number, a code,
+    /// a password): sent once, never kept.
+    fn answer_step(
+        &self,
+        cx: &Cx,
+        si: &SignIn,
+        all: Vec<(String, String)>,
+        answer: &str,
+    ) -> Result<(), Fail> {
+        let state = self.td(cx, &si.state, &[])?;
+        let now = state.get("@type").and_then(Json::str).unwrap_or("");
+        let Some(step) = si
+            .steps
+            .iter()
+            .find(|s| s.state == now && s.question.is_some())
+        else {
+            return self.converse(cx, si, all).map(|_| ());
+        };
+        let answer = answer.trim();
+        let again = |why: String| {
+            Fail::SignIn(Ask {
+                question: step.question.clone().unwrap_or_default(),
+                lines: vec![why, step.help.clone()],
+            })
+        };
+        if answer.is_empty() || answer.len() > 256 || answer.chars().any(char::is_control) {
+            return Err(again("That doesn't look right".into()));
+        }
+        let r = self.td_reply(cx, &step.function, &self.step_values(step, &all, answer))?;
+        if r.status == 429 {
+            return Err(Fail::Wait(600));
+        }
+        if r.status != 200 {
+            let said: String = super::mcp::clean(&r.body).chars().take(80).collect();
+            return Err(again(format!("{} didn't accept that: {said}", self.app)));
+        }
+        self.converse(cx, si, all).map(|_| ())
+    }
+
+    /// Move a conversational sign-in on as far as the hub can alone: signed in, or the next
+    /// question for the person.
+    fn converse(
+        &self,
+        cx: &Cx,
+        si: &SignIn,
+        all: Vec<(String, String)>,
+    ) -> Result<Vec<(String, String)>, Fail> {
+        if !si.parts.iter().all(|p| all.iter().any(|(k, _)| k == p)) {
+            return Err(self.signed_out("Not signed in yet"));
+        }
+        for _ in 0..4 {
+            let state = self.td(cx, &si.state, &[])?;
+            let now = state.get("@type").and_then(Json::str).unwrap_or("");
+            if now == si.ready {
+                return Ok(all);
+            }
+            let step = si
+                .steps
+                .iter()
+                .find(|s| s.state == now)
+                .ok_or(Fail::Broken(format!("{}: sign-in is at {now}", self.app)))?;
+            match &step.question {
+                Some(q) => {
+                    return Err(Fail::SignIn(Ask {
+                        question: q.clone(),
+                        lines: vec![step.help.clone()],
+                    }));
+                }
+                None => {
+                    let values = self.step_values(step, &all, "");
+                    let r = self.td_reply(cx, &step.function, &values)?;
+                    if r.status != 200 {
+                        cx.vault.forget(self.app);
+                        return Err(self.signed_out("Telegram didn't accept that app id and hash"));
+                    }
+                }
+            }
+        }
+        Err(Fail::Broken(format!(
+            "{}: sign-in did not settle",
+            self.app
+        )))
+    }
+
+    fn step_values(
+        &self,
+        step: &Step,
+        all: &[(String, String)],
+        answer: &str,
+    ) -> Vec<(String, String)> {
+        let mut with = all.to_vec();
+        with.push(("answer".into(), answer.into()));
+        step.send
+            .iter()
+            .map(|(k, tpl)| {
+                let v = fill_from(tpl, &with);
+                // What the person typed is always text; the file's own values keep their type.
+                match tpl.contains("{answer}") {
+                    true => (k.clone(), super::mcp::string(&v)),
+                    false => (k.clone(), super::td::value(&v)),
+                }
+            })
+            .collect()
+    }
+
+    /// One TDLib call, its answer whatever it is.
+    fn td_reply(
+        &self,
+        cx: &Cx,
+        function: &str,
+        values: &[(String, String)],
+    ) -> Result<super::Reply, Fail> {
+        let body = super::td::body(function, values).map_err(Fail::Broken)?;
+        let r = Request {
+            method: "POST",
+            url: format!("{}/{function}", self.base),
+            headers: vec![],
+            body: Some(body),
+        };
+        cx.net.send(&r).map_err(Fail::Broken)
+    }
+
+    /// One TDLib call that must succeed.
+    fn td(&self, cx: &Cx, function: &str, values: &[(String, String)]) -> Result<Json, Fail> {
+        let r = self.td_reply(cx, function, values)?;
+        match r.status {
+            200 => Json::parse(&r.body).ok_or(Fail::Broken("unreadable answer".into())),
+            429 => Err(Fail::Wait(600)),
+            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
         }
     }
 
@@ -718,6 +908,31 @@ impl Described {
             {
                 all.push((k.clone(), v));
             }
+        }
+        if t.method == "TD" {
+            let fixed = t
+                .fixed
+                .iter()
+                .map(|(k, v)| (k.clone(), super::td::value(v)));
+            let given = all.iter().skip(t.fixed.len()).map(|(k, v)| {
+                let text = t
+                    .params
+                    .iter()
+                    .find(|p| &p.name == k)
+                    .is_none_or(|p| p.kind == Kind::Text);
+                match text {
+                    true => (k.clone(), super::mcp::string(v)),
+                    false => (k.clone(), v.clone()),
+                }
+            });
+            let values: Vec<(String, String)> = fixed.chain(given).collect();
+            let function = t.path.trim_start_matches('/');
+            return Ok(Request {
+                method: "POST",
+                url: format!("{}/{function}", self.base),
+                headers: vec![],
+                body: Some(super::td::body(function, &values).map_err(Fail::Broken)?),
+            });
         }
         let mut url = match &t.url {
             Some(u) => u.clone(),
@@ -822,7 +1037,8 @@ impl Described {
             if let Some(l) = sh.lines.iter().find(|(c, _)| holds(c, it))
                 && lines.len() < sh.max
             {
-                lines.extend(self.fill(cx, &l.1, it));
+                // What others wrote (a message) can't turn the text around on screen.
+                lines.extend(self.fill(cx, &l.1, it).map(|l| super::mcp::clean(&l)));
             }
             for b in sh.buttons.iter().filter(|b| holds(&b.when, it)) {
                 let label = self.fill(cx, &b.label, it);
@@ -1260,13 +1476,32 @@ impl Source for Described {
                 out.push(Change::Gone(sh.id.clone()));
                 continue;
             };
-            let answer = self.send(
+            let mut answer = self.send(
                 cx,
                 &Call {
                     tool: sh.read.clone(),
                     args,
                 },
             )?;
+            let mut sh = sh;
+            if let Some((read, tpl)) = sh.expand.clone() {
+                let ids: Vec<String> = each(&answer, &sh.each)
+                    .into_iter()
+                    .filter_map(text)
+                    .collect();
+                let mut full = vec![];
+                for id in ids.iter().take(sh.max * 3) {
+                    let args: Vec<(String, String)> = tpl
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.replace("{item}", id)))
+                        .collect();
+                    if let Ok(call) = self.check(&read, &args) {
+                        full.extend(self.send(cx, &call).ok());
+                    }
+                }
+                answer = Json::Arr(full);
+                sh.each = Some(String::new());
+            }
             self.seen.retain(|(r, _)| r != &sh.id);
             if let Some(view) = self.model_view(&sh, &answer) {
                 self.seen.push((sh.id.clone(), view));
@@ -1372,13 +1607,20 @@ impl Source for Described {
         let Some(si) = self.sign_in.clone() else {
             return Ok(());
         };
+        let all = cx.vault.all(self.app);
+        if !si.steps.is_empty() && si.parts.iter().all(|p| all.iter().any(|(k, _)| k == p)) {
+            return self.answer_step(cx, &si, all, answer);
+        }
         // One part: the whole answer without spaces. Several: one per space-separated word.
         let typed: Vec<String> = match si.parts.len() {
             1 => vec![answer.chars().filter(|c| !c.is_whitespace()).collect()],
             _ => answer.split_whitespace().map(String::from).collect(),
         };
-        let good =
-            |k: &String| k.len() >= 8 && k.len() <= 512 && k.chars().all(|c| c.is_ascii_graphic());
+        // An app id can be short (Telegram's is a number); a key never is.
+        let least = if si.steps.is_empty() { 8 } else { 4 };
+        let good = |k: &String| {
+            k.len() >= least && k.len() <= 512 && k.chars().all(|c| c.is_ascii_graphic())
+        };
         if typed.len() != si.parts.len() || !typed.iter().all(good) {
             let what = match si.parts.len() {
                 1 => "That doesn't look like a key".to_string(),
@@ -1387,6 +1629,15 @@ impl Source for Described {
             return Err(self.signed_out(&what));
         }
         let mut creds: Vec<(String, String)> = si.parts.iter().cloned().zip(typed).collect();
+        // A conversational sign-in keeps what was typed, then goes as far as it can.
+        if !si.steps.is_empty() {
+            for (k, v) in &creds {
+                cx.vault
+                    .set(self.app, k, v)
+                    .map_err(|e| Fail::Broken(format!("could not keep the sign-in: {e}")))?;
+            }
+            return self.creds(cx).map(|_| ());
+        }
         if let Some(ex) = &si.exchange {
             let got = self.exchange(cx, ex, &creds)?;
             creds.extend(got);
