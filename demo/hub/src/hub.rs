@@ -122,7 +122,9 @@ impl Hub {
         let t = now();
         // While a sign-in question waits for its answer, plain words are not taken at all:
         // a sign-in must arrive sealed, and a key typed in the open is never echoed.
-        if !text.starts_with("touch:") && g.moment.answering(t).is_some() {
+        if !text.starts_with("touch:")
+            && (g.moment.answering(t).is_some() || crate::live::looks_secret(text))
+        {
             g.moment.cause = "sign-ins are typed in their own sealed field".into();
             Self::refresh(&mut g);
             return false;

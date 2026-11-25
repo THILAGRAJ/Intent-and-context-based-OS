@@ -289,6 +289,19 @@ impl Model for crate::ai::Ollama {
     }
 }
 
+/// Whether typed words look like a key or code rather than something said: one long run
+/// of letters and digits, or five to eight digits (a one-time code). Such words are never
+/// echoed or passed on.
+pub fn looks_secret(words: &str) -> bool {
+    let w = words.trim();
+    let one = !w.contains(char::is_whitespace);
+    let digits = w.chars().filter(char::is_ascii_digit).count();
+    let letters = w.chars().filter(|c| c.is_alphabetic()).count();
+    one && ((w.len() >= 16 && digits > 0 && letters > 0)
+        || (w.len() >= 24)
+        || ((5..=8).contains(&w.len()) && digits == w.len()))
+}
+
 /// Member names that carry credentials in app answers.
 pub fn secret_name(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -317,6 +330,9 @@ pub struct Facts {
     pub title: String,
     pub lines: Vec<String>,
     pub actions: Vec<String>,
+    /// Each action's effect, from the call behind it; an action without one counts as
+    /// every effect at once, so it always asks first.
+    pub effects: Vec<crate::apps::describe::Effect>,
     /// The shape of the thing (see `Task::form`).
     pub form: &'static str,
     pub importance: u32,
@@ -395,6 +411,7 @@ fn shown(app: &str, light: u32, fail: &Fail) -> Vec<Change> {
             title: a.question.clone(),
             lines: a.lines.clone(),
             actions: vec![],
+            effects: vec![],
             form: "ask",
             importance: 4,
             light,

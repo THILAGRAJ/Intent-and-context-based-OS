@@ -1,5 +1,6 @@
 use super::described::{self, Described};
 use super::*;
+use crate::apps::describe::Effect;
 use crate::apps::json::Json;
 use crate::moment::Moment;
 use std::sync::Mutex;
@@ -166,6 +167,7 @@ fn reads_become_what_the_person_sees_with_buttons_from_the_file() {
         vec!["You owe Ravi ₹450", "Neha owes you ₹1,200.50"]
     );
     assert_eq!(f.actions, vec!["Settle with Ravi", "Settle with Neha"]);
+    assert_eq!(f.effects, vec![Effect::Money, Effect::Money]);
     // The key is attached as the request goes out, and only there.
     let sent = n.sent.lock().unwrap();
     assert!(
@@ -318,7 +320,10 @@ fn a_model_answer_outside_the_file_is_refused() {
 
 #[test]
 fn credentials_in_an_answer_never_reach_the_model() {
-    let leaky = format!(r#"{{"friends":[],"access_token":"tok-123","note":"{KEY}"}}"#);
+    let leaky = format!(
+        r#"{{"friends":[{{"id":1,"first_name":"{KEY}","access_token":"tok-123",
+        "balance":[{{"currency_code":"INR","amount":"5"}}]}}]}}"#
+    );
     let (n, v) = (
         net(vec![("/get_friends", 200, leaky.as_str())]),
         vault("leak"),
@@ -333,15 +338,47 @@ fn credentials_in_an_answer_never_reach_the_model() {
     };
     let mut s = splitwise();
     s.look(&cx).unwrap();
-    // The token member is dropped, and the key inside another member stops the prompt.
+    // A key inside a member the model may see stops the whole prompt.
     assert!(s.prompt(&cx, "hello").is_err());
-    assert!(!described::scrubbed(&Json::parse(&leaky).unwrap()).contains("tok-123"));
+    let j = Json::parse(&leaky).unwrap();
+    assert!(!described::scrubbed(&j).contains("tok-123"));
     s.act(&cx, "balances", &JobKind::Words("hello".into()))
         .unwrap();
     assert!(
         model.1.lock().unwrap().is_empty(),
         "nothing was sent to the model"
     );
+}
+
+#[test]
+fn the_model_sees_only_what_the_file_allows() {
+    let (n, v) = (net(vec![]), vault("minimal"));
+    signed_in(&v);
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    let mut s = splitwise();
+    s.look(&cx).unwrap();
+    let p = s.prompt(&cx, "split 600 with ravi").unwrap();
+    // Ids and first names only: no balances (Finance), no surnames or emails.
+    assert!(p.contains(r#"{"id":11,"first_name":"Ravi"}"#), "{p}");
+    assert!(
+        !p.contains("450") && !p.contains("1200") && !p.contains("Kumar"),
+        "{p}"
+    );
+}
+
+#[test]
+fn keys_typed_in_the_open_are_recognised() {
+    assert!(looks_secret(KEY));
+    assert!(looks_secret("482913"));
+    assert!(looks_secret("sk-live-9f8a7b6c5d4e3f2a1b0c"));
+    assert!(!looks_secret("split 600 for dinner with ravi"));
+    assert!(!looks_secret("weather"));
+    assert!(!looks_secret("2026"));
 }
 
 #[test]
@@ -426,7 +463,8 @@ fn a_live_action_asks_first_then_goes_to_its_app() {
     let f = Facts {
         id: "balances".into(),
         title: "Who owes whom".into(),
-        actions: vec!["Settle with Ravi".into()],
+        actions: vec!["Settle with Ravi".into(), "Look".into()],
+        effects: vec![Effect::Money],
         form: "info",
         importance: 3,
         ..Default::default()
@@ -451,6 +489,9 @@ fn a_live_action_asks_first_then_goes_to_its_app() {
     assert_eq!(m.jobs, vec![want]);
     // What a real app did cannot be undone by Fabric.
     assert!(!act(&mut m, "act:Splitwise/balances:Undo", 102));
+    // An action with no stated effect counts as every effect: it asks first too.
+    assert!(act(&mut m, "act:Splitwise/balances:Look", 103));
+    assert!(m.pending.is_some());
 }
 
 #[test]

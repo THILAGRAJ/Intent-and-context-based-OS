@@ -42,6 +42,8 @@ pub struct Task {
     /// The app's pieces, most important first (see `scene::pieces`); empty means the
     /// usual ones for its form.
     pub pieces: Vec<&'static str>,
+    /// For a live app's activity, each action's effect as the app's call states it.
+    pub effects: Vec<(&'static str, crate::apps::describe::Effect)>,
 }
 
 impl Task {
@@ -67,6 +69,7 @@ impl Task {
             mentions: vec![],
             image: "",
             pieces: vec![],
+            effects: vec![],
         }
     }
 
@@ -210,6 +213,7 @@ impl Moment {
     /// announcement (through the Gate unless the person asked for it); a known one takes
     /// the new facts and keeps where the person is with it.
     pub fn show(&mut self, app: &'static str, changes: &[crate::live::Change], now: u64) {
+        use crate::apps::describe::Effect;
         use crate::live::Change;
         use crate::replay::intern;
         for c in changes {
@@ -220,12 +224,18 @@ impl Moment {
                 }
                 Change::Show(f) => {
                     let id = Self::live_id(app, &f.id);
-                    let actions = f.actions.iter().map(|a| intern(a)).collect();
+                    let actions: Vec<&'static str> = f.actions.iter().map(|a| intern(a)).collect();
+                    let effects: Vec<_> = actions
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| (*a, f.effects.get(i).copied().unwrap_or(Effect::Unknown)))
+                        .collect();
                     let keywords = f.keywords.iter().map(|k| intern(k)).collect();
                     if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
                         t.title = f.title.clone();
                         t.lines = f.lines.clone();
                         t.actions = actions;
+                        t.effects = effects;
                         t.keywords = keywords;
                         t.importance = f.importance;
                         t.form = f.form;
@@ -244,6 +254,7 @@ impl Moment {
                     t.form = f.form;
                     t.lines = f.lines.clone();
                     t.actions = actions;
+                    t.effects = effects;
                     t.keywords = keywords;
                     if let Some(s) = f.due_in {
                         t.due_in(now, s);

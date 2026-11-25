@@ -75,6 +75,7 @@
       "form": "info",
       "keywords": ["splitwise", "split", "owe", "settle"],
       "each": "friends",
+      "model_sees": ["id", "first_name"],
       "where": "balance.0.amount != 0",
       "lines": [
         {"when": "balance.0.amount < 0", "text": "You owe {first_name} {balance.0.amount|money:balance.0.currency_code}"},

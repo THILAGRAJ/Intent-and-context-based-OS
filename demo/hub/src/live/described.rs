@@ -79,6 +79,9 @@ pub struct Show {
     filter: Option<Cond>,
     lines: Vec<(Option<Cond>, String)>,
     buttons: Vec<Button>,
+    /// The only parts of each item the model may see (ADR 0006: Finance not by default,
+    /// Personal minimised). Empty: the model sees nothing of this read.
+    model_sees: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -240,6 +243,7 @@ impl Described {
                         })
                     })
                     .collect(),
+                model_sees: arr(v, "model_sees").iter().filter_map(text).collect(),
             })
             .collect();
         let sign_in = j.get("sign_in").map(|v| SignIn {
@@ -291,6 +295,11 @@ impl Described {
             .as_ref()
             .map(|s| s.keep.iter().map(|(k, _)| k.clone()).collect())
             .unwrap_or_default()
+    }
+
+    /// A call's effect is its tool's, and an unknown tool counts as every effect.
+    fn effect(&self, c: &Call) -> Effect {
+        self.tool(&c.tool).map_or(Effect::Unknown, |t| t.effect)
     }
 
     fn tool(&self, name: &str) -> Option<&Tool> {
@@ -435,6 +444,7 @@ impl Described {
         };
         let mut lines = vec![];
         let mut actions = vec![];
+        let mut effects = vec![];
         self.calls.retain(|(task, _), _| task != &sh.id);
         for it in items.into_iter().filter(|it| holds(&sh.filter, it)) {
             if let Some(l) = sh.lines.iter().find(|(c, _)| holds(c, it)) {
@@ -450,6 +460,7 @@ impl Described {
                 if let (Some(label), Some(args)) = (label, args) {
                     match self.check(&b.tool, &args) {
                         Ok(call) => {
+                            effects.push(self.effect(&call));
                             self.calls.insert((sh.id.clone(), label.clone()), call);
                             actions.push(label);
                         }
@@ -463,6 +474,7 @@ impl Described {
             title: sh.title.clone(),
             lines,
             actions,
+            effects,
             form: sh.form,
             importance: self.importance,
             light: self.light,
@@ -470,6 +482,35 @@ impl Described {
             keywords: sh.keywords.clone(),
             asked_for: false,
         }
+    }
+
+    /// What the model may see of a read: only the parts the file names, for each item,
+    /// with credential-like members dropped all the same.
+    fn model_view(&self, sh: &Show, answer: &Json) -> Option<String> {
+        if sh.model_sees.is_empty() {
+            return None;
+        }
+        let items: Vec<&Json> = match &sh.each {
+            Some(p) => match pick(answer, p) {
+                Some(Json::Arr(a)) => a.iter().collect(),
+                _ => vec![],
+            },
+            None => vec![answer],
+        };
+        let rows: Vec<String> = items
+            .iter()
+            .map(|it| {
+                let m: Vec<(String, Json)> = sh
+                    .model_sees
+                    .iter()
+                    .filter(|p| !super::secret_name(p))
+                    .filter_map(|p| Some((p.clone(), pick(it, p)?.clone())))
+                    .filter(|(_, v)| !matches!(v, Json::Obj(_) | Json::Arr(_)))
+                    .collect();
+                scrubbed(&Json::Obj(m))
+            })
+            .collect();
+        Some(format!("[{}]", rows.join(",")))
     }
 
     /// The question for the model: the tools the person can use, what they see, and what
@@ -540,6 +581,7 @@ fn unclear(app: &str, light: u32, why: &str) -> Facts {
         title: format!("{app} didn't get that"),
         lines: vec![why.into()],
         actions: vec![CANCEL.into()],
+        effects: vec![Effect::None],
         form: "info",
         importance: 4,
         light,
@@ -692,8 +734,10 @@ impl Source for Described {
                     args: vec![],
                 },
             )?;
-            self.seen.retain(|(r, _)| r != &sh.read);
-            self.seen.push((sh.read.clone(), scrubbed(&answer)));
+            self.seen.retain(|(r, _)| r != &sh.id);
+            if let Some(view) = self.model_view(&sh, &answer) {
+                self.seen.push((sh.id.clone(), view));
+            }
             out.push(Change::Show(self.render(cx, &sh, &answer)));
         }
         Ok(out)
@@ -714,6 +758,7 @@ impl Source for Described {
                 Ok(vec![Change::Show(match self.draft(&answer) {
                     Ok((label, call)) => {
                         let lines = self.shown(&call);
+                        let effect = self.effect(&call);
                         self.calls.retain(|(t, _), _| t != DRAFT);
                         self.calls.insert((DRAFT.into(), label.clone()), call);
                         Facts {
@@ -721,6 +766,7 @@ impl Source for Described {
                             title: label.clone(),
                             lines,
                             actions: vec![label, CANCEL.into()],
+                            effects: vec![effect, Effect::None],
                             form: "info",
                             importance: 5,
                             light: self.light,

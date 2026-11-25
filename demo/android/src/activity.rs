@@ -247,6 +247,7 @@ fn run(shared: PathBuf, private: PathBuf) {
     app.set_prompt(&["Connecting to your hub..."]);
     let (tx, rx) = channel();
     let link = Link::default();
+    app.set_hub(pairing.hub);
     connect_forever(hub, pairing, "phone".into(), link.clone(), tx);
     app.run(&mut window, &link, &rx);
 }

@@ -68,17 +68,8 @@ pub fn effect_of(catalog: &[Description], app: &str, action: &str) -> Effect {
     catalog
         .iter()
         .find(|d| d.app == app)
-        .and_then(|d| d.actions.iter().find(|a| names(a.name, action)))
+        .and_then(|d| d.actions.iter().find(|a| a.name == action))
         .map_or(Effect::Unknown, |a| a.effect)
-}
-
-/// An action is its described verb, alone or followed by what it is for ("Settle with"
-/// covers "Settle with Ravi").
-fn names(verb: &str, action: &str) -> bool {
-    action == verb
-        || action
-            .strip_prefix(verb)
-            .is_some_and(|r| r.starts_with(' '))
 }
 
 fn why(effect: Effect) -> &'static str {
@@ -119,7 +110,13 @@ pub fn act(m: &mut Moment, catalog: &[Description], from: Asker, input: &str, no
     if !t.actions.contains(&action) {
         return false;
     }
-    let (id, effect) = (t.id, effect_of(catalog, t.app, action));
+    // A live app's activity carries each action's effect from the call behind it.
+    let effect = match t.effects.iter().find(|(a, _)| *a == action) {
+        Some((_, e)) => *e,
+        None if m.live.contains(&t.app) => Effect::Unknown,
+        None => effect_of(catalog, t.app, action),
+    };
+    let id = t.id;
     match decide(effect) {
         Decision::Run => run(m, id, action, effect, now),
         Decision::AskFirst => ask(m, id, action, effect, from, now),
