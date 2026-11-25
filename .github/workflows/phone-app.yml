@@ -50,9 +50,18 @@ jobs:
           else
             echo "::warning::FABRIC_APK_KEYSTORE secret missing: one-off signing key for this build"
           fi
+      # A milestone installs as its own app (stage-2: dev.fabric.phone.stage_2), the latest
+      # build as dev.fabric.phone.latest, so neither replaces Stage 1 (dev.fabric.phone).
       - env:
           FABRIC_APK_PASS: ${{ secrets.FABRIC_APK_KEYSTORE_PASS }}
-        run: demo/android/build-apk.sh
+          MILESTONE: ${{ inputs.milestone }}
+          TITLE: ${{ inputs.title }}
+        run: |
+          if [ -n "$MILESTONE" ]; then
+            export FABRIC_APK_ID="dev.fabric.phone.$(printf '%s' "$MILESTONE" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '_')"
+            export FABRIC_APK_LABEL="Fabric ${TITLE:-$MILESTONE}"
+          fi
+          demo/android/build-apk.sh
       # Publish only an app that ran in the Android 11 emulator and joined a hub.
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules

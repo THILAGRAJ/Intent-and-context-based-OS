@@ -3,6 +3,10 @@
 # packs the manifest, apksigner signs it. Needs ANDROID_HOME (SDK with build-tools and a
 # platform) and ANDROID_NDK_HOME (or ANDROID_NDK_LATEST_HOME, as on GitHub runners).
 # Output: target/android/fabric.apk
+#
+# Each kind of build installs as its own app, so a newer one never replaces another:
+# FABRIC_APK_ID (default dev.fabric.phone.latest, the latest test build) and FABRIC_APK_LABEL
+# (its name on the phone). Stage 1 was published as dev.fabric.phone and stays installed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -15,6 +19,8 @@ clang=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang/aarch64-linux-android$api-clang"
 export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$clang/x86_64-linux-android$api-clang"
 out=$root/target/android
+id=${FABRIC_APK_ID:-dev.fabric.phone.latest}
+label=${FABRIC_APK_LABEL:-Fabric latest}
 rm -rf "$out"
 # arm64 for phones; x86_64 so the app also runs in an Android emulator on a PC.
 for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
@@ -23,7 +29,12 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
     mkdir -p "$out/apk/lib/$abi"
     cp "$root/target/$target/release/libfabric_android.so" "$out/apk/lib/$abi/"
 done
-"$tools/aapt2" link -o "$out/unsigned.apk" -I "$jar" --manifest "$here/AndroidManifest.xml" \
+case $id in *[!a-z0-9._]*) echo "bad app id $id" >&2; exit 1 ;; esac
+sed -e "s/package=\"dev\.fabric\.phone\"/package=\"$id\"/" \
+    -e "s/android:label=\"Fabric\"/android:label=\"$(printf '%s' "$label" | tr -cd 'A-Za-z0-9 ._-')\"/" \
+    "$here/AndroidManifest.xml" >"$out/AndroidManifest.xml"
+grep -q "package=\"$id\"" "$out/AndroidManifest.xml"
+"$tools/aapt2" link -o "$out/unsigned.apk" -I "$jar" --manifest "$out/AndroidManifest.xml" \
     --min-sdk-version "$api" --target-sdk-version 34
 (cd "$out/apk" && zip -q -r "$out/unsigned.apk" lib)
 "$tools/zipalign" -p -f 4 "$out/unsigned.apk" "$out/aligned.apk"
@@ -39,4 +50,5 @@ if [ ! -f "$ks" ]; then
 fi
 FABRIC_APK_PASS=$pass "$tools/apksigner" sign --ks "$ks" --ks-pass env:FABRIC_APK_PASS \
     --out "$out/fabric.apk" "$out/aligned.apk"
-echo "built $out/fabric.apk"
+echo "$id" >"$out/id"
+echo "built $out/fabric.apk ($id, $label)"

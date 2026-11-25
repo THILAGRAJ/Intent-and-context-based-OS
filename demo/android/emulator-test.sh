@@ -23,11 +23,13 @@ hub=$!
 trap 'kill $hub 2>/dev/null || true' EXIT
 
 adb install -r "${FABRIC_APK:-$root/target/android/fabric.apk}"
+# The app id the build was made with (build-apk.sh), else the latest test build's.
+id=${FABRIC_APK_ID:-$(cat "$root/target/android/id" 2>/dev/null || echo dev.fabric.phone.latest)}
 # The person would allow these on Android's own prompt; the test allows them up front.
 for p in READ_CALENDAR ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
-    adb shell pm grant dev.fabric.phone android.permission.$p
+    adb shell pm grant $id android.permission.$p
 done
-adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity
+adb shell am start -W -n $id/android.app.NativeActivity
 sleep 5 # the pairing prompt
 # Pair the way a person does: the hub shows a one-time code, which is typed on the phone
 # after the hub's address (the emulator cannot see the hub's discovery broadcast).
@@ -37,7 +39,7 @@ pair() {
     adb shell input keyevent 66
 }
 pair
-files=/sdcard/Android/data/dev.fabric.phone/files
+files=/sdcard/Android/data/$id/files
 
 i=0
 until grep -q "device joined: phone" "$work/hub.log"; do
@@ -75,7 +77,7 @@ targets() {
 }
 # Fabric must stay on screen: a tap that lands on Android's own buttons would leave it.
 on_screen() {
-    if ! adb shell dumpsys window | grep mCurrentFocus | grep -q dev.fabric.phone; then
+    if ! adb shell dumpsys window | grep mCurrentFocus | grep -q "$id"; then
         echo "Fabric is no longer on screen ($1)"
         adb shell dumpsys window | grep mCurrentFocus || true
         exit 1
@@ -149,7 +151,7 @@ for tool in calendar.today alarm.next; do
     fi
 done
 # The app must still be running, and no keys may sit in the shared folder.
-adb shell pidof dev.fabric.phone
+adb shell pidof "$id"
 if adb shell ls "$files/keys" >/dev/null 2>&1; then
     echo "keys were left in the shared folder"
     exit 1
