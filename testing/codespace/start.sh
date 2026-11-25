@@ -52,8 +52,11 @@ curl -fsSLo "$sdk/fabric.apk" \
     https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk ||
     echo "Could not fetch the newest app; using the one already here."
 adb install -r "$sdk/fabric.apk" >/dev/null
-adb shell pm clear dev.fabric.phone.latest >/dev/null # forget the hub from any earlier start
-adb shell am start -W -n dev.fabric.phone.latest/android.app.NativeActivity >/dev/null
+# The latest build installs as its own app; older downloads are still dev.fabric.phone.
+id=dev.fabric.phone.latest
+adb shell pm path "$id" 2>/dev/null | grep -q package: || id=dev.fabric.phone
+adb shell pm clear "$id" >/dev/null # forget the hub from any earlier start
+adb shell am start -W -n "$id/android.app.NativeActivity" >/dev/null
 sleep 5
 # Pair the way a person does: the hub's address, then a one-time code (10.0.2.2 is this
 # machine as the emulator sees it).
