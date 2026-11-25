@@ -18,6 +18,7 @@
 //! attached to a request only as it is sent, after every decision about it is made.
 
 pub mod described;
+pub mod mcp;
 
 use crate::apps::describe::Description;
 use crate::replay::intern;
@@ -67,10 +68,12 @@ impl Request {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The MCP session the server opened (its `Mcp-Session-Id` header), if any.
+    pub session: Option<String>,
 }
 
 /// The way out to the internet. Real requests in the hub; recorded answers in tests.
@@ -190,7 +193,7 @@ pub fn curl_config(r: &Request) -> Result<String, String> {
     }
     let mut c = String::from(
         "silent\nshow-error\nlocation\nproto = \"=https\"\nproto-redir = \"=https\"\n\
-         max-time = 15\nmax-filesize = 4000000\nwrite-out = \"\\n%{http_code}\"\n",
+         max-time = 15\nmax-filesize = 4000000\nwrite-out = \"\\n%header{mcp-session-id}\\n%{http_code}\"\n",
     );
     c += &format!("request = {}\nurl = {}\n", quoted(r.method), quoted(&r.url));
     for (k, v) in &r.headers {
@@ -224,11 +227,20 @@ impl Net for Curl {
             .map_err(|e| format!("curl: {e}"))?;
         let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
         let text = String::from_utf8(out.stdout).map_err(|_| "not UTF-8")?;
-        let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+        // The body, then the MCP session header (empty if none; curl older than 7.84
+        // prints the variable itself), then the status (see `curl_config`'s write-out).
+        let (rest, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+        let (body, session) = rest.rsplit_once('\n').unwrap_or(("", rest));
+        let session = session.trim();
         match code.trim().parse::<u16>() {
             Ok(status) if status > 0 => Ok(Reply {
                 status,
                 body: body.to_string(),
+                session: (!session.is_empty()
+                    && !session.starts_with('%')
+                    && session.len() <= 128
+                    && session.chars().all(|c| c.is_ascii_graphic()))
+                .then(|| session.to_string()),
             }),
             _ => Err(format!("{}: no answer", host(&r.url))),
         }

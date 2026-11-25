@@ -23,6 +23,7 @@ impl Net for Recorded {
             .map(|(_, status, body)| Reply {
                 status: *status,
                 body: body.clone(),
+                ..Default::default()
             })
             .ok_or_else(|| "offline".into())
     }
@@ -541,6 +542,7 @@ impl Devices for Phone {
         Ok(Reply {
             status: 200,
             body: body.into(),
+            ..Default::default()
         })
     }
 }
@@ -668,6 +670,7 @@ impl Net for Osm {
         Ok(Reply {
             status: 200,
             body: body.into(),
+            ..Default::default()
         })
     }
 }
@@ -927,6 +930,7 @@ impl Net for Twitch {
             Ok(Reply {
                 status,
                 body: body.into(),
+                ..Default::default()
             })
         };
         if r.url == "https://id.twitch.tv/oauth2/token" {
@@ -1036,6 +1040,7 @@ fn only_the_apps_own_service_can_sign_it_out() {
             Ok(Reply {
                 status: 403,
                 body: "{}".into(),
+                ..Default::default()
             })
         }
     }
@@ -1105,4 +1110,188 @@ fn a_revoked_secret_signs_the_app_out_instead_of_retrying() {
     let r = tw.act(&cx, "live", &JobKind::Words("chess streams".into()));
     assert!(matches!(r, Err(Fail::SignIn(_))), "{r:?}");
     assert_eq!(v.get("Twitch", "client_id"), None, "nothing dead is kept");
+}
+
+/// An MCP server: says hello with a session, lists two tools, and answers calls, only
+/// within its session and with the right key.
+struct McpServer(Mutex<Vec<Request>>);
+
+const FOOD: &str = r#"{
+  "app": "Food", "source": "a food app's own MCP server", "light": "ff8a3d",
+  "base": "https://mcp.food.example", "mcp": "https://mcp.food.example/food",
+  "fields": [{"name": "orders", "class": "personal"}],
+  "sign_in": {"question": "Sign in to Food", "check": ""},
+  "tools": [], "show": []
+}"#;
+
+const TOOLS: &str = r#"{"tools":[
+                      {"name":"search_restaurants","description":"Find restaurants. query is a dish or a place.","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]},"annotations":{"readOnlyHint":true}},
+                      {"name":"place_order","title":"Place order","description":"Order from a restaurant","inputSchema":{"type":"object","properties":{"restaurant":{"type":"string"},"amount":{"type":"number"}},"required":["restaurant"]}}]}"#;
+
+impl Net for McpServer {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        self.0.lock().unwrap().push(r.clone());
+        let ok = |body: &str, session: Option<&str>| {
+            Ok(Reply {
+                status: 200,
+                body: body.into(),
+                session: session.map(String::from),
+            })
+        };
+        if !r
+            .headers
+            .contains(&("Authorization".into(), format!("Bearer {KEY}")))
+        {
+            return ok("", None).map(|mut x| {
+                x.status = 401;
+                x
+            });
+        }
+        let body = r.body.clone().unwrap_or_default();
+        let j = Json::parse(&body).ok_or("not json")?;
+        let method = j.get("method").and_then(Json::str).unwrap_or("");
+        let in_session = r
+            .headers
+            .contains(&("Mcp-Session-Id".into(), "s-42".into()));
+        if method != "initialize" && !in_session {
+            return Ok(Reply {
+                status: 400,
+                ..Default::default()
+            });
+        }
+        let id = j.get("id").and_then(Json::num).unwrap_or(0.0);
+        match method {
+            "initialize" => ok(
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}}}}}}"#
+                ),
+                Some("s-42"),
+            ),
+            "notifications/initialized" => Ok(Reply {
+                status: 202,
+                ..Default::default()
+            }),
+            "tools/list" => ok(
+                &format!(
+                    "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{}}}\n\n",
+                    TOOLS.replace('\n', " ")
+                ),
+                None,
+            ),
+            "tools/call" => {
+                let name = j
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Json::str)
+                    .unwrap_or("");
+                let text = match name {
+                    "search_restaurants" => {
+                        r#"{\"restaurants\":[{\"name\":\"Meghana Foods\",\"eta\":25},{\"name\":\"Truffles\",\"eta\":30}]}"#
+                    }
+                    _ => "Order placed",
+                };
+                ok(
+                    &format!(
+                        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{text}"}}]}}}}"#
+                    ),
+                    None,
+                )
+            }
+            _ => Err("unknown".into()),
+        }
+    }
+}
+
+#[test]
+fn an_apps_own_mcp_server_joins_the_common_engine_under_its_rules() {
+    let server = McpServer(Mutex::new(vec![]));
+    let v = vault("mcp");
+    let model = Scripted(
+        r#"{"tool":"search_restaurants","args":{"query":"biryani"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &server,
+        vault: &v,
+        model: Some(&model),
+        here: None,
+        now: 100,
+    };
+    let mut food = Described::parse(FOOD).expect("an MCP app file passes the rules");
+    assert!(matches!(food.look(&cx), Err(Fail::SignIn(_))));
+    // The sign-in is proved by saying hello with it; the server's tools then join.
+    food.sign_in(&cx, KEY).unwrap();
+    assert_eq!(
+        food.tools
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["search_restaurants", "place_order"]
+    );
+    let order = food.tools.iter().find(|t| t.name == "place_order").unwrap();
+    assert_eq!(
+        order.effect,
+        Effect::Unknown,
+        "not read-only: Fabric asks first"
+    );
+    // Every message after hello names the session, and the protocol version.
+    let sent = server.0.lock().unwrap().clone();
+    assert!(sent[1..].iter().all(|r| {
+        r.headers
+            .contains(&("Mcp-Session-Id".into(), "s-42".into()))
+    }));
+    assert!(
+        sent.iter()
+            .all(|r| r.headers.iter().any(|(k, _)| k == "MCP-Protocol-Version"))
+    );
+    // A read the person asks for runs at once and shows what it found.
+    let c = food
+        .act(&cx, "answer", &JobKind::Words("biryani near me".into()))
+        .unwrap();
+    let Change::Show(f) = &c[0] else {
+        panic!("{c:?}")
+    };
+    assert_eq!(f.lines, vec!["Meghana Foods", "Truffles"]);
+    assert!(f.asked_for);
+    let call = server
+        .0
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert!(
+        call.contains(r#""name":"search_restaurants","arguments":{"query":"biryani"}"#),
+        "{call}"
+    );
+    // Anything else becomes a draft the person confirms, with exactly the checked call.
+    let model = Scripted(
+        r#"{"tool":"place_order","what":"from Meghana","args":{"restaurant":"Meghana Foods","amount":"450"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        model: Some(&model),
+        ..cx
+    };
+    let c = food
+        .act(&cx, "answer", &JobKind::Words("order from meghana".into()))
+        .unwrap();
+    let Change::Show(d) = &c[0] else {
+        panic!("{c:?}")
+    };
+    assert_eq!(d.title, "Place order from Meghana");
+    assert_eq!(d.effects[0], Effect::Unknown);
+    // The model was never shown the key.
+    assert!(!model.1.lock().unwrap().concat().contains(KEY));
+    // A server's tool that shadows the file's own is ignored; a bad file is refused.
+    let wrong = FOOD.replace(
+        "https://mcp.food.example/food",
+        "https://elsewhere.example/mcp",
+    );
+    assert!(
+        Described::parse(&wrong).is_err(),
+        "the MCP server must be the app's own host"
+    );
 }

@@ -176,6 +176,12 @@ pub struct Described {
     kept: Vec<(String, String)>,
     /// The arguments of each read the person asked for in words.
     asked: HashMap<String, Vec<(String, String)>>,
+    /// The app's official MCP server, if it has one (on the app's own host); its tools
+    /// join the file's once it is reached (see `mcp`).
+    mcp: Option<String>,
+    mcp_ready: std::sync::atomic::AtomicBool,
+    mcp_session: std::sync::Mutex<Option<String>>,
+    rpc: std::sync::atomic::AtomicU64,
 }
 
 fn s(j: &Json, k: &str) -> Option<String> {
@@ -258,6 +264,12 @@ impl Described {
         let j = Json::parse(file).ok_or("not JSON")?;
         let app = intern(&s(&j, "app").ok_or("no app")?);
         let base = s(&j, "base").ok_or("no base")?;
+        let mcp = s(&j, "mcp");
+        if let Some(m) = &mcp
+            && (!m.starts_with("https://") || super::host(m) != super::host(&base))
+        {
+            return Err("an MCP server must be https, on the app's own host".into());
+        }
         if !base.starts_with("https://") && !base.starts_with("phone://") {
             return Err("base must be https, or the phone's own tools".into());
         }
@@ -410,7 +422,102 @@ impl Described {
             headers: pairs(j.get("headers")),
             kept: vec![],
             asked: HashMap::new(),
+            mcp,
+            mcp_ready: Default::default(),
+            mcp_session: Default::default(),
+            rpc: Default::default(),
         })
+    }
+
+    /// Reach the app's MCP server once (again after its session ends): say hello, then
+    /// take its tools, under the rules (`mcp::tools`), beside the file's own.
+    fn mcp_start(&mut self, cx: &Cx) -> Result<(), Fail> {
+        use std::sync::atomic::Ordering;
+        if self.mcp.is_none() || self.mcp_ready.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        *self.mcp_session.lock().unwrap() = None;
+        let id = self.rpc.fetch_add(1, Ordering::SeqCst);
+        self.mcp_post(cx, super::mcp::initialize(id))?;
+        self.mcp_post(cx, super::mcp::notification("notifications/initialized"))?;
+        let mut found = vec![];
+        let mut cursor: Option<String> = None;
+        for _ in 0..super::mcp::MAX_PAGES {
+            let params = match &cursor {
+                Some(c) => format!("{{\"cursor\":{}}}", super::mcp::string(c)),
+                None => "{}".into(),
+            };
+            let id = self.rpc.fetch_add(1, Ordering::SeqCst);
+            let list = self.mcp_post(cx, super::mcp::request(id, "tools/list", &params))?;
+            found.extend(super::mcp::tools(&list));
+            cursor = list.get("nextCursor").and_then(text);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // The file's own tools win: the server cannot redefine what the file says.
+        self.tools.retain(|t| t.method != "MCP");
+        for t in found {
+            if !self.tools.iter().any(|o| o.name == t.name) {
+                self.tools.push(t);
+            }
+        }
+        self.mcp_ready.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// One JSON-RPC message to the app's MCP server, and its result (Null for a
+    /// notification). Sign-in headers go with it, as to the app's own host.
+    fn mcp_post(&self, cx: &Cx, body: String) -> Result<Json, Fail> {
+        let url = self
+            .mcp
+            .clone()
+            .ok_or(Fail::Broken("no MCP server".into()))?;
+        let creds = self.creds(cx)?;
+        let mut r = Request {
+            method: "POST",
+            url,
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                (
+                    "Accept".into(),
+                    "application/json, text/event-stream".into(),
+                ),
+                ("MCP-Protocol-Version".into(), super::mcp::VERSION.into()),
+            ],
+            body: Some(body),
+        };
+        for (k, v) in &self.headers {
+            r = r.header(k, v);
+        }
+        if let Some(sid) = self.mcp_session.lock().unwrap().clone() {
+            r = r.header("Mcp-Session-Id", &sid);
+        }
+        if let Some(si) = &self.sign_in {
+            for (h, tpl) in &si.headers {
+                r = r.header(h, &fill_from(tpl, &creds));
+            }
+        }
+        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
+        if let Some(sid) = &reply.session {
+            *self.mcp_session.lock().unwrap() = Some(sid.clone());
+        }
+        match reply.status {
+            202 => Ok(Json::Null),
+            200..=299 => super::mcp::answer(&reply.body).map_err(Fail::Broken),
+            401 | 403 => {
+                cx.vault.forget(self.app);
+                Err(self.signed_out("The app no longer accepts the sign-in"))
+            }
+            // The server ended the session: say hello again next time.
+            404 => {
+                self.mcp_ready
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                Err(Fail::Broken(format!("{} ended the session", self.app)))
+            }
+            429 => Err(Fail::Wait(600)),
+            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
+        }
     }
 
     /// What the sign-in keeps that is not a credential (the person's own user id).
@@ -494,6 +601,16 @@ impl Described {
     }
 
     fn send(&self, cx: &Cx, c: &Call) -> Result<Json, Fail> {
+        if let Some(t) = self.tool(&c.tool).filter(|t| t.method == "MCP") {
+            let params = format!(
+                "{{\"name\":{},\"arguments\":{}}}",
+                super::mcp::string(&t.name),
+                super::mcp::arguments(t, &c.args)
+            );
+            let id = self.rpc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let r = self.mcp_post(cx, super::mcp::request(id, "tools/call", &params))?;
+            return super::mcp::result(&r).map_err(Fail::Broken);
+        }
         let mut creds = self.creds(cx)?;
         let req = self.request(cx, c, &creds)?;
         // Only the app's own service can say its sign-in no longer works.
@@ -861,6 +978,62 @@ impl Described {
     }
 }
 
+impl Described {
+    /// What a read with no show of its own answered, as a few lines: its text, or the
+    /// names or titles of what it lists.
+    fn answered(&self, call: &Call, got: &Json) -> Facts {
+        let item = |j: &Json| -> Option<String> {
+            match j {
+                Json::Str(s) => Some(s.clone()),
+                Json::Obj(_) => ["name", "title", "label"]
+                    .iter()
+                    .find_map(|k| j.get(k).and_then(text)),
+                _ => None,
+            }
+        };
+        let list = match got {
+            Json::Arr(a) => a.clone(),
+            Json::Obj(m) => m
+                .iter()
+                .find_map(|(_, v)| match v {
+                    Json::Arr(a) => Some(a.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => vec![],
+        };
+        let mut lines: Vec<String> = list
+            .iter()
+            .filter_map(item)
+            .map(|l| l.chars().take(80).collect())
+            .take(4)
+            .collect();
+        if lines.is_empty() {
+            lines.push("Nothing found".into());
+        }
+        let about = self.tool(&call.tool).map_or("", |t| t.about.as_str());
+        let title: String = about
+            .split(['.', '\n'])
+            .next()
+            .unwrap_or(self.app)
+            .chars()
+            .take(60)
+            .collect();
+        Facts {
+            id: "answer".into(),
+            title,
+            lines,
+            actions: vec![CANCEL.into()],
+            effects: vec![Effect::None],
+            form: "info",
+            importance: 4,
+            light: self.light,
+            asked_for: true,
+            ..Default::default()
+        }
+    }
+}
+
 /// The `{name}` slots of a template.
 fn slots(tpl: &str) -> Vec<String> {
     tpl.split('{')
@@ -1062,6 +1235,7 @@ impl Source for Described {
 
     fn look(&mut self, cx: &Cx) -> Result<Vec<Change>, Fail> {
         self.creds(cx)?;
+        self.mcp_start(cx)?;
         let mut out = vec![];
         for sh in self.show.clone() {
             let args = if sh.on_ask {
@@ -1100,11 +1274,21 @@ impl Source for Described {
                     let why = "Fabric's AI isn't connected yet, so typed requests can't be read";
                     return Ok(vec![Change::Show(unclear(self.app, self.light, why))]);
                 };
+                self.mcp_start(cx)?;
                 let prompt = match self.prompt(cx, w) {
                     Ok(p) => p,
                     Err(why) => return Ok(vec![Change::Show(unclear(self.app, self.light, &why))]),
                 };
                 let answer = model.ask(&prompt).map_err(Fail::Broken)?;
+                if let Ok((label, call)) = self.draft(&answer)
+                    && label.is_empty()
+                    && !self.show.iter().any(|s| s.read == call.tool)
+                {
+                    // A read the file shows nothing for (a server's own tool): its answer
+                    // as words, at once.
+                    let got = self.send(cx, &call)?;
+                    return Ok(vec![Change::Show(self.answered(&call, &got))]);
+                }
                 if let Ok((label, call)) = self.draft(&answer)
                     && label.is_empty()
                 {
@@ -1197,6 +1381,19 @@ impl Source for Described {
         if let Some(ex) = &si.exchange {
             let got = self.exchange(cx, ex, &creds)?;
             creds.extend(got);
+        }
+        // An app reached over MCP proves the sign-in by saying hello with it.
+        if si.check.is_empty() && self.mcp.is_some() {
+            for (k, v) in &creds {
+                cx.vault
+                    .set(self.app, k, v)
+                    .map_err(|e| Fail::Broken(format!("could not keep the sign-in: {e}")))?;
+            }
+            self.mcp_ready
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return self
+                .mcp_start(cx)
+                .inspect_err(|_| cx.vault.forget(self.app));
         }
         let check = self.check(&si.check, &[]).map_err(Fail::Broken)?;
         let r = self.request(cx, &check, &creds)?;
