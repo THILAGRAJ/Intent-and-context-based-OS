@@ -9,7 +9,7 @@
 //! so a phone with Fabric as its whole OS stays possible later.
 //!
 //! Settings are dropped into the app's shared files folder on the phone,
-//! `/sdcard/Android/data/dev.fabric.phone/files`: `keys/` is this phone's pairing (made by
+//! `/sdcard/Android/data/<app id>/files (dev.fabric.phone.latest for the latest build)`: `keys/` is this phone's pairing (made by
 //! `fabric-keys pair`), and `hub` holds the hub's address (`host:port`). On start the app
 //! moves the keys into its private folder (owner-only files) and deletes the shared copy,
 //! because other apps and anyone with USB access can read the shared folder.

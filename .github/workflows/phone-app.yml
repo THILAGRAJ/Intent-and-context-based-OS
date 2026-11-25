@@ -50,7 +50,7 @@ jobs:
           else
             echo "::warning::FABRIC_APK_KEYSTORE secret missing: one-off signing key for this build"
           fi
-      # A milestone installs as its own app (stage-2: dev.fabric.phone.stage_2), the latest
+      # A milestone installs as its own app (stage-2: dev.fabric.phone.m_stage_2), the latest
       # build as dev.fabric.phone.latest, so neither replaces Stage 1 (dev.fabric.phone).
       - env:
           FABRIC_APK_PASS: ${{ secrets.FABRIC_APK_KEYSTORE_PASS }}
@@ -58,7 +58,8 @@ jobs:
           TITLE: ${{ inputs.title }}
         run: |
           if [ -n "$MILESTONE" ]; then
-            export FABRIC_APK_ID="dev.fabric.phone.$(printf '%s' "$MILESTONE" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '_')"
+            # Each part of an app id starts with a letter: "m_" keeps a tag like 2026-q1 valid.
+            export FABRIC_APK_ID="dev.fabric.phone.m_$(printf '%s' "$MILESTONE" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '_')"
             export FABRIC_APK_LABEL="Fabric ${TITLE:-$MILESTONE}"
           fi
           demo/android/build-apk.sh
