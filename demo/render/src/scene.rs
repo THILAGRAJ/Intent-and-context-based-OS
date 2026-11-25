@@ -77,17 +77,6 @@ impl Rect {
             h: m(self.h, to.h),
         }
     }
-
-    /// The same place just past the side of a `w`-wide screen nearest to it: where an
-    /// activity slides in from or out to.
-    pub fn offscreen(&self, w: i32) -> Rect {
-        let x = if self.x + self.w / 2 < w / 2 {
-            -self.w
-        } else {
-            w
-        };
-        Rect { x, ..*self }
-    }
 }
 
 /// The level an item holds here. Items from an older hub carry no levels: the first leads
@@ -818,16 +807,10 @@ pub fn handheld(ui: &mut Ui, s: &Screen, typed: &str) -> Vec<Hit> {
     paint(ui, &placed, Some(stage_of(s)), &s.cause, hidden, typed)
 }
 
-/// For tests: whether `i` fitted in a `w` x `h` place keeps every word whole, and how
-/// much of the place it fills.
+/// For tests: whether `i` fitted in a `w` x `h` place keeps every word whole.
 #[cfg(test)]
 pub fn fit_whole(i: &Item, w: i32, h: i32) -> bool {
     fit::whole(i, w, h)
-}
-
-#[cfg(test)]
-pub fn fit_filled(i: &Item, w: i32, h: i32) -> f32 {
-    fit::filled(i, w, h)
 }
 
 /// The stage of a screen, for a device that animates between scenes.

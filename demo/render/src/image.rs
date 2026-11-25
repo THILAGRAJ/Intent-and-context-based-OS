@@ -4,7 +4,7 @@
 //! QOI is small, lossless and simple enough to decode safely in a few lines
 //! (https://qoiformat.org). Sizes are limited, so a hostile picture cannot exhaust memory.
 
-use crate::canvas::{Canvas, mix};
+use crate::canvas::Canvas;
 
 /// Largest picture accepted, in pixels per side.
 pub const MAX_SIDE: u32 = 2048;
@@ -176,21 +176,6 @@ impl Canvas {
                 let v = (yy - y) as f32 * sy + sy * 0.5 - 0.5;
                 let (c, a) = img.sample(u, v);
                 self.blend(xx, yy, c, a * alpha / 255);
-            }
-        }
-    }
-
-    /// Darken towards `c` from nothing at `y0` to `a` at `y1` (or the reverse when
-    /// `y1 < y0`), across the whole width: lets text float over a picture.
-    pub fn fade_rows(&mut self, y0: i32, y1: i32, c: u32, a: u32) {
-        let (lo, hi) = (y0.min(y1), y0.max(y1));
-        let span = (hi - lo).max(1) as f32;
-        for y in lo.max(0)..hi.min(self.h) {
-            let t = (y - y0).abs() as f32 / span;
-            let k = (t * t * (3.0 - 2.0 * t) * a as f32) as u32;
-            let row = (y * self.w) as usize;
-            for p in &mut self.px[row..row + self.w as usize] {
-                *p = mix(*p, c, k);
             }
         }
     }

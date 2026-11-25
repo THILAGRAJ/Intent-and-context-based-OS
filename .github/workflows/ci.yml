@@ -44,10 +44,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fabric-android
+          # A pull request's test build is only needed while it is being looked at.
+          retention-days: 3
           path: |
             target/android/fabric.apk
             target/emulator/phone.png
-            target/emulator/phone.mp4
             target/emulator/hub.log
 
   # D5: build every device image; boot the virtual TV and check it joins a hub.

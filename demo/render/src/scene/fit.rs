@@ -402,19 +402,6 @@ fn rows_in(ui: &mut Ui, rows: &[String], s: Size, x: i32, y: i32, c: u32, a: u32
     }
 }
 
-/// How much of a `w` x `h` place `i`'s plan fills, from 0 to 1.
-#[cfg(test)]
-pub(super) fn filled(i: &Item, w: i32, h: i32) -> f32 {
-    let p = plan(i, w, h);
-    let words: i32 =
-        p.parts.iter().map(height).sum::<i32>() + p.air * (p.parts.len() as i32 - 1).max(0);
-    let pic = p
-        .pic
-        .map_or(0, |v| if v.x == 0 && w > v.w { 0 } else { v.h + 8 });
-    let side = p.pic.filter(|v| v.x > 0).map_or(0, |v| v.h);
-    ((words + pic).max(side) as f32 / h as f32).min(1.0)
-}
-
 /// Whether every word of `i`'s plan in a `w`-wide place is drawn whole.
 #[cfg(test)]
 pub(super) fn whole(i: &Item, w: i32, h: i32) -> bool {
