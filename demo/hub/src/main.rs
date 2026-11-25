@@ -14,6 +14,7 @@ mod compose;
 mod gate;
 mod hub;
 mod images;
+mod live;
 mod moment;
 mod pairing;
 mod replay;
@@ -74,6 +75,7 @@ fn main() -> std::io::Result<()> {
     }
     if std::env::var("FABRIC_OFFLINE").is_err() {
         connect_apps(hub.clone());
+        go_live(hub.clone(), keys.join("apps"), &me);
     }
     if let Some(model) = ai::Ollama::from_env() {
         println!("AI composer: {} at {}", model.model, model.url);
@@ -171,6 +173,34 @@ fn connect_apps(hub: Arc<Hub>) {
     });
 }
 
+/// Run the live apps: each looks at its app at its own pace, and what the person asks of
+/// one is carried out as soon as it arrives. The hub is never locked while an app works.
+fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair) {
+    let mut runner = live::Runner::new(live::sources());
+    for d in runner.descriptions() {
+        println!("live app {} ({})", d.app, d.source);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    hub.go_live(runner.descriptions(), tx);
+    let vault = live::Vault::new(vault, me);
+    let model = ai::Ollama::from_env();
+    thread::spawn(move || {
+        loop {
+            let cx = live::Cx {
+                net: &live::Curl,
+                vault: &vault,
+                model: model.as_ref().map(|m| m as &dyn live::Model),
+                now: now(),
+            };
+            runner.look(&cx, &*hub);
+            if let Ok(job) = rx.recv_timeout(Duration::from_secs(10)) {
+                let cx = live::Cx { now: now(), ..cx };
+                runner.work(&cx, &job, &*hub);
+            }
+        }
+    });
+}
+
 /// One device's link: `Hello` first, then inputs until it disconnects.
 fn serve(hub: &Hub, stream: TcpStream, me: &Keypair, keys: &Path) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -189,6 +219,9 @@ fn serve(hub: &Hub, stream: TcpStream, me: &Keypair, keys: &Path) -> std::io::Re
     println!("device joined: {kind}");
     let result = loop {
         match recv(&mut link) {
+            Ok(Msg::Sealed { task, data }) if data.len() <= 4096 => {
+                hub.sealed(&task, data);
+            }
             Ok(Msg::Input { text }) => {
                 let text: String = text.trim().chars().take(200).collect();
                 hub.input(id, &kind, &text);

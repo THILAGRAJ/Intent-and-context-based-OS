@@ -1,0 +1,471 @@
+use super::described::{self, Described};
+use super::*;
+use crate::apps::json::Json;
+use crate::moment::Moment;
+use std::sync::Mutex;
+
+const KEY: &str = "abcdefghijklmnopqrstuvwxyz0123";
+
+/// Answers by the end of the URL's path, and remembers every request.
+struct Recorded {
+    answers: Vec<(&'static str, u16, String)>,
+    sent: Mutex<Vec<Request>>,
+}
+
+impl Net for Recorded {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        self.sent.lock().unwrap().push(r.clone());
+        let path = r.url.split('?').next().unwrap_or("");
+        self.answers
+            .iter()
+            .find(|(end, _, _)| path.ends_with(end))
+            .map(|(_, status, body)| Reply {
+                status: *status,
+                body: body.clone(),
+            })
+            .ok_or_else(|| "offline".into())
+    }
+}
+
+const FRIENDS: &str = r#"{"friends":[
+ {"id":11,"first_name":"Ravi","last_name":"Kumar","balance":[{"currency_code":"INR","amount":"-450.0"}]},
+ {"id":12,"first_name":"Neha","last_name":null,"balance":[{"currency_code":"INR","amount":"1200.5"}]},
+ {"id":13,"first_name":"Arun","last_name":"S","balance":[]}]}"#;
+
+fn net(first: Vec<(&'static str, u16, &str)>) -> Recorded {
+    let mut answers: Vec<_> = first
+        .into_iter()
+        .map(|(a, b, c)| (a, b, c.to_string()))
+        .collect();
+    answers.push(("/get_friends", 200, FRIENDS.into()));
+    answers.push(("/get_current_user", 200, r#"{"user":{"id":7}}"#.into()));
+    answers.push((
+        "/create_expense",
+        200,
+        r#"{"expenses":[{"id":1}],"errors":{}}"#.into(),
+    ));
+    Recorded {
+        answers,
+        sent: Mutex::new(vec![]),
+    }
+}
+
+fn hub_key() -> fabric_secure::Keypair {
+    fabric_secure::Keypair::from_secret([9; 32])
+}
+
+fn vault(name: &str) -> Vault {
+    let dir = std::env::temp_dir().join(format!("fabric-vault-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    Vault::new(dir, &hub_key())
+}
+
+fn signed_in(v: &Vault) {
+    v.set("Splitwise", "key", KEY).unwrap();
+    v.set("Splitwise", "me", "7").unwrap();
+}
+
+fn splitwise() -> Described {
+    Described::parse(FILES[0].1).expect("the Splitwise file passes the rules")
+}
+
+/// A model that answers with what the test wants, and remembers what it was asked.
+struct Scripted(&'static str, Mutex<Vec<String>>);
+
+impl Model for Scripted {
+    fn ask(&self, prompt: &str) -> Result<String, String> {
+        self.1.lock().unwrap().push(prompt.into());
+        Ok(self.0.into())
+    }
+}
+
+#[test]
+fn curl_gets_the_request_on_its_input_and_never_reads_a_file() {
+    let r = Request::form(
+        "https://x.test/a",
+        &[("note".into(), "@/etc/passwd \"hi\"".into())],
+    )
+    .header("Authorization", "Bearer k");
+    let c = curl_config(&r).unwrap();
+    assert!(c.contains("data-raw = \"note=%40%2Fetc%2Fpasswd%20%22hi%22\""));
+    assert!(c.contains("header = \"Authorization: Bearer k\""));
+    assert!(curl_config(&Request::get("http://x.test")).is_err());
+    let bad = Request::get("https://x.test").header("A", "b\nurl = \"https://evil\"");
+    assert!(curl_config(&bad).is_err());
+    assert_eq!(
+        host("https://secure.splitwise.com/api/v3.0/x?k=1"),
+        "secure.splitwise.com"
+    );
+}
+
+#[test]
+fn the_vault_is_locked_at_rest_private_and_keeps_apps_apart() {
+    let v = vault("apart");
+    v.set("Splitwise", "key", "one-secret").unwrap();
+    v.set("Splitwise", "key", "two-secret").unwrap();
+    v.set("YouTube", "key", "three").unwrap();
+    assert_eq!(v.get("Splitwise", "key").as_deref(), Some("two-secret"));
+    assert_eq!(v.get("YouTube", "key").as_deref(), Some("three"));
+    assert!(v.set("Splitwise", "key", "a\nme=1").is_err());
+    let on_disk = std::fs::read(v.file("Splitwise")).unwrap();
+    assert!(!on_disk.windows(10).any(|w| w == b"two-secret"));
+    // Another hub's key cannot open it.
+    let thief = Vault::new(v.dir.clone(), &fabric_secure::Keypair::from_secret([1; 32]));
+    assert_eq!(thief.get("Splitwise", "key"), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(v.file("Splitwise"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    v.forget("Splitwise");
+    assert_eq!(v.get("Splitwise", "key"), None);
+}
+
+#[test]
+fn money_reads_the_way_people_say_it() {
+    assert_eq!(described::money("1240", "INR").unwrap(), "₹1,240");
+    assert_eq!(
+        described::money("123456.78", "INR").unwrap(),
+        "₹1,23,456.78"
+    );
+    assert_eq!(described::money("-450.0", "INR").unwrap(), "₹450");
+    assert_eq!(described::money("9.99", "USD").unwrap(), "USD 9.99");
+}
+
+#[test]
+fn a_bad_app_file_is_refused_not_guessed() {
+    assert!(Described::parse("{}").is_err());
+    let plain = FILES[0].1.replace("https://secure", "http://secure");
+    assert!(Described::parse(&plain).is_err());
+    let odd = FILES[0]
+        .1
+        .replace("\"effect\": \"money\"", "\"effect\": \"maybe\"");
+    assert!(Described::parse(&odd).is_err());
+}
+
+#[test]
+fn reads_become_what_the_person_sees_with_buttons_from_the_file() {
+    let (n, v) = (net(vec![]), vault("balances"));
+    signed_in(&v);
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    let mut s = splitwise();
+    let c = s.look(&cx).unwrap();
+    let Change::Show(f) = &c[0] else { panic!() };
+    assert_eq!(f.title, "Who owes whom");
+    assert_eq!(
+        f.lines,
+        vec!["You owe Ravi ₹450", "Neha owes you ₹1,200.50"]
+    );
+    assert_eq!(f.actions, vec!["Settle with Ravi", "Settle with Neha"]);
+    // The key is attached as the request goes out, and only there.
+    let sent = n.sent.lock().unwrap();
+    assert!(
+        sent[0]
+            .headers
+            .contains(&("Authorization".into(), format!("Bearer {KEY}")))
+    );
+}
+
+#[test]
+fn a_button_sends_exactly_the_checked_call() {
+    let (n, v) = (net(vec![]), vault("settle"));
+    signed_in(&v);
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    let mut s = splitwise();
+    s.look(&cx).unwrap();
+    s.act(&cx, "balances", &JobKind::Action("Settle with Ravi".into()))
+        .unwrap();
+    let sent = n.sent.lock().unwrap();
+    let pay = sent
+        .iter()
+        .find(|r| r.method == "POST")
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    // The person (7) owes Ravi (11), so the person pays Ravi the whole ₹450.
+    assert!(pay.contains("payment=true"), "{pay}");
+    assert!(
+        pay.contains("users__0__user_id=7&users__0__paid_share=450.0"),
+        "{pay}"
+    );
+    assert!(pay.contains("users__1__user_id=11"), "{pay}");
+    drop(sent);
+    assert!(
+        s.act(&cx, "balances", &JobKind::Action("Settle with Arun".into()))
+            .is_err()
+    );
+}
+
+#[test]
+fn the_rules_refuse_any_call_the_file_does_not_allow() {
+    let s = splitwise();
+    let ok = [
+        ("cost", "10"),
+        ("currency_code", "INR"),
+        ("users__0__user_id", "7"),
+        ("users__0__paid_share", "10"),
+        ("users__0__owed_share", "0"),
+        ("users__1__user_id", "11"),
+        ("users__1__paid_share", "0"),
+        ("users__1__owed_share", "10"),
+    ]
+    .map(|(a, b)| (a.to_string(), b.to_string()));
+    assert!(s.check("settle_up", &ok).is_ok());
+    let mut extra = ok.to_vec();
+    extra.push(("group_id".into(), "99".into()));
+    assert!(
+        s.check("settle_up", &extra).is_err(),
+        "fixed values cannot be changed"
+    );
+    let mut bad = ok.to_vec();
+    bad[0].1 = "-10".into();
+    assert!(s.check("settle_up", &bad).is_err());
+    assert!(s.check("settle_up", &ok[1..]).is_err(), "cost is required");
+    assert!(s.check("delete_everything", &ok).is_err());
+}
+
+#[test]
+fn without_a_model_words_are_not_guessed() {
+    let (n, v) = (net(vec![]), vault("nomodel"));
+    signed_in(&v);
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    let words = JobKind::Words("split 600 with ravi".into());
+    let c = splitwise().act(&cx, "balances", &words).unwrap();
+    let Change::Show(f) = &c[0] else { panic!() };
+    assert_eq!(f.id, "draft");
+    assert!(f.lines[0].contains("AI isn't connected"));
+}
+
+#[test]
+fn words_become_a_draft_and_never_show_the_model_a_secret() {
+    let (n, v) = (net(vec![]), vault("words"));
+    signed_in(&v);
+    let model = Scripted(
+        r#"{"tool":"add_expense","what":"dinner with Ravi","args":{"cost":"600","description":"Dinner",
+        "currency_code":"INR","users__0__user_id":"7","users__0__paid_share":"600",
+        "users__0__owed_share":"300","users__1__user_id":"11","users__1__paid_share":"0",
+        "users__1__owed_share":"300"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: Some(&model),
+        now: 100,
+    };
+    let mut s = splitwise();
+    s.look(&cx).unwrap();
+    let before = n.sent.lock().unwrap().len();
+    let words = JobKind::Words("split 600 for dinner with ravi".into());
+    let c = s.act(&cx, "balances", &words).unwrap();
+    // Words alone sent nothing to Splitwise.
+    assert_eq!(n.sent.lock().unwrap().len(), before);
+    let Change::Show(f) = &c[0] else { panic!() };
+    assert_eq!(f.title, "Add dinner with Ravi");
+    assert_eq!(
+        f.lines,
+        vec![
+            "Total: 600",
+            "For: Dinner",
+            "Your share: 300",
+            "Their share: 300"
+        ]
+    );
+    assert_eq!(f.actions, vec!["Add dinner with Ravi", "Cancel"]);
+    let asked = model.1.lock().unwrap();
+    assert!(asked[0].contains("Ravi") && asked[0].contains("user id 7"));
+    assert!(!asked[0].contains(KEY));
+    drop(asked);
+    let press = JobKind::Action("Add dinner with Ravi".into());
+    s.act(&cx, "draft", &press).unwrap();
+    assert!(n.sent.lock().unwrap().iter().any(|r| r.method == "POST"));
+}
+
+#[test]
+fn a_model_answer_outside_the_file_is_refused() {
+    let s = splitwise();
+    assert!(
+        s.draft(r#"{"tool":"get_friends","args":{}}"#).is_err(),
+        "reads have no button"
+    );
+    assert!(s.draft(r#"{"tool":"wipe","args":{}}"#).is_err());
+    assert!(s.draft("sure! here you go").is_err());
+    let why = s
+        .draft(r#"{"none":"Who should I split with?"}"#)
+        .unwrap_err();
+    assert_eq!(why, "Who should I split with?");
+}
+
+#[test]
+fn credentials_in_an_answer_never_reach_the_model() {
+    let leaky = format!(r#"{{"friends":[],"access_token":"tok-123","note":"{KEY}"}}"#);
+    let (n, v) = (
+        net(vec![("/get_friends", 200, leaky.as_str())]),
+        vault("leak"),
+    );
+    signed_in(&v);
+    let model = Scripted(r#"{"none":"?"}"#, Mutex::new(vec![]));
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: Some(&model),
+        now: 100,
+    };
+    let mut s = splitwise();
+    s.look(&cx).unwrap();
+    // The token member is dropped, and the key inside another member stops the prompt.
+    assert!(s.prompt(&cx, "hello").is_err());
+    assert!(!described::scrubbed(&Json::parse(&leaky).unwrap()).contains("tok-123"));
+    s.act(&cx, "balances", &JobKind::Words("hello".into()))
+        .unwrap();
+    assert!(
+        model.1.lock().unwrap().is_empty(),
+        "nothing was sent to the model"
+    );
+}
+
+#[test]
+fn a_rejected_key_signs_out_and_a_busy_service_waits() {
+    let (n, v) = (net(vec![("/get_friends", 401, "")]), vault("reject"));
+    signed_in(&v);
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    assert!(matches!(splitwise().look(&cx), Err(Fail::SignIn(_))));
+    assert_eq!(v.get("Splitwise", "key"), None);
+    let (n, v) = (net(vec![("/get_friends", 429, "")]), vault("busy"));
+    signed_in(&v);
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    assert_eq!(splitwise().look(&cx), Err(Fail::Wait(600)));
+}
+
+/// The Moment, as a sink, so the runner can be driven without the hub's threads.
+struct Board(Mutex<Moment>);
+
+impl Sink for Board {
+    fn changes(&self, app: &'static str, changes: Vec<Change>) {
+        self.0.lock().unwrap().show(app, &changes, 100);
+    }
+}
+
+#[test]
+fn a_sealed_sign_in_reaches_only_the_vault() {
+    let (n, v) = (net(vec![]), vault("runner"));
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        now: 100,
+    };
+    let mut r = Runner::new(vec![Box::new(splitwise())]);
+    let board = Board(Mutex::new(Moment::default()));
+    r.look(&cx, &board);
+    let ask = Moment::live_id("Splitwise", SIGN_IN);
+    let asks = |b: &Board| b.0.lock().unwrap().tasks.iter().any(|t| t.id == ask);
+    assert!(asks(&board));
+    let job = |data| Job {
+        app: "Splitwise",
+        task: SIGN_IN.into(),
+        kind: JobKind::SignIn(data),
+    };
+    // Sealed for another app, it does not open: the question stays.
+    let wrong = fabric_secure::seal::seal(&hub_key().public, "YouTube", KEY.as_bytes()).unwrap();
+    r.work(&cx, &job(wrong), &board);
+    assert_eq!(v.get("Splitwise", "key"), None);
+    assert!(asks(&board));
+    let sealed = fabric_secure::seal::seal(&hub_key().public, "Splitwise", KEY.as_bytes()).unwrap();
+    r.work(&cx, &job(sealed), &board);
+    assert_eq!(v.get("Splitwise", "key").as_deref(), Some(KEY));
+    assert_eq!(v.get("Splitwise", "me").as_deref(), Some("7"));
+    assert!(!asks(&board));
+    let m = board.0.lock().unwrap();
+    let b = m
+        .tasks
+        .iter()
+        .find(|t| t.id == "Splitwise/balances")
+        .unwrap();
+    assert_eq!(b.app, "Splitwise");
+    for t in &m.tasks {
+        assert!(!t.title.contains(KEY) && !t.lines.iter().any(|l| l.contains(KEY)));
+    }
+    assert!(!m.cause.contains(KEY));
+}
+
+#[test]
+fn a_live_action_asks_first_then_goes_to_its_app() {
+    let mut m = Moment::default();
+    m.live.push("Splitwise");
+    let f = Facts {
+        id: "balances".into(),
+        title: "Who owes whom".into(),
+        actions: vec!["Settle with Ravi".into()],
+        form: "info",
+        importance: 3,
+        ..Default::default()
+    };
+    m.show("Splitwise", &[Change::Show(f)], 100);
+    let mut catalog = crate::apps::catalog();
+    catalog.push(crate::apps::describe::validate(splitwise().description()).unwrap());
+    let phone = crate::actions::Asker {
+        kind: "phone",
+        id: 1,
+    };
+    let act = |m: &mut Moment, input, t| crate::actions::act(m, &catalog, phone, input, t);
+    assert!(act(&mut m, "act:Splitwise/balances:Settle with Ravi", 100));
+    // Money: it asks first, and nothing goes to the app yet.
+    assert!(m.pending.is_some() && m.jobs.is_empty());
+    assert!(act(&mut m, "act:confirm:Confirm", 101));
+    let want = Job {
+        app: "Splitwise",
+        task: "balances".into(),
+        kind: JobKind::Action("Settle with Ravi".into()),
+    };
+    assert_eq!(m.jobs, vec![want]);
+    // What a real app did cannot be undone by Fabric.
+    assert!(!act(&mut m, "act:Splitwise/balances:Undo", 102));
+}
+
+#[test]
+fn a_sign_in_answer_counts_only_right_after_touching_its_question() {
+    let mut m = Moment::default();
+    m.live.push("Splitwise");
+    let ask = Facts {
+        id: SIGN_IN.into(),
+        title: "Sign in to Splitwise".into(),
+        form: "ask",
+        ..Default::default()
+    };
+    m.show("Splitwise", &[Change::Show(ask)], 100);
+    assert_eq!(m.answering(100), None);
+    m.apply_input("phone", "touch:Splitwise/sign-in", 100);
+    assert_eq!(m.answering(110), Some(("Splitwise", "Splitwise/sign-in")));
+    assert_eq!(m.answering(100 + crate::moment::ASK_SECS + 1), None);
+}

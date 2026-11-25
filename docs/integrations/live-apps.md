@@ -1,0 +1,42 @@
+# Live apps: one engine, apps as data
+
+Fabric connects to real apps without code per app. Each app with a web API is one data file in `demo/hub/apps/`, read by one engine (`demo/hub/src/live/described.rs`). An app's file lists:
+
+- **Tools**: the app's web API as MCP-style tools. Each has a name, what it does, its address, its typed parameters, the values that are always fixed, and its **effect** (`none`, `send`, `share`, `delete` or `money`).
+- **Sign-in**: what to ask, which header carries the key, the call that checks it, and which non-secret facts to keep (for example the person's own user id).
+- **Show**: which read becomes which activity, its lines, and the buttons each item offers, as tool calls with values filled from the answer.
+
+Apps that ship an official MCP server (Swiggy) connect over MCP directly, using the same tools and rules. The few apps that are not web APIs (Telegram's own protocol, and the phone's calendar and alarms) plug into the same base (`live/mod.rs`) with a small amount of code.
+
+## Who decides what
+
+- **The file decides which calls exist.** Nothing else can ever be sent.
+- **Fixed rules check every call**: only listed parameters, each of the right type, every required one present, and fixed values left unchanged.
+- **The hosted AI model turns the person's words into one call**, which only becomes a draft with a button. Words alone never send, record or pay anything.
+- **A call's effect decides whether Fabric asks first.** Anything other than `none` asks, on the device where it was pressed, and shows the parameters the file marks `show` exactly as they will be sent.
+- **Fabric cannot undo what a real app has done**, so it offers no undo for live actions.
+
+## Secrets: nobody sees them
+
+Keys, passwords, tokens and one-time codes are never seen by the AI model, by Claude (which builds Fabric), or by the Fabric phone app.
+
+- **Typing.** The person types a sign-in into Fabric on the phone. The phone seals it to the hub's key straight away (X25519 with ChaCha20-Poly1305, `fabric_secure::seal`), bound to that one app, and keeps nothing. A plain typed message is refused while a sign-in question is open, and is never echoed on screen.
+- **Opening.** Only the hub's vault opens the seal, right before the app's check call. The answer never enters the Moment, the screens, the cause line or a log.
+- **Keeping.** The vault keeps each app's sign-in in its own file, locked at rest with a key derived from the hub's secret and readable only by the hub's user. If an app refuses the key, the vault forgets it.
+- **Sending.** The key is attached to a request only as the request is sent, after every decision about it has been made. Requests go to curl on its standard input, so they never show in the computer's process list.
+- **The AI model** sees tool names, tool descriptions, the person's words and the app's answers with credential-like members removed (`token`, `secret`, `password` and similar). As a last check, any prompt that would contain a value the vault keeps is not sent.
+- **Description files and git** hold no secrets. Tests use made-up keys.
+
+## Signing in, app by app
+
+| App | What the person does once |
+|---|---|
+| Splitwise | Register an app at secure.splitwise.com/apps, then type its API key into Fabric |
+| YouTube | Create an API key for "YouTube Data API v3" at console.cloud.google.com |
+| Telegram | Create an app at my.telegram.org (without "Telegram" in its name), then type the login code Telegram sends |
+| Twitch | Turn on two-step login, then register an app at dev.twitch.tv/console |
+| Swiggy | Get production access at mcp.swiggy.com/builders, then sign in with phone number and OTP |
+| OpenStreetMap | Nothing |
+| Calendar, alarms | Allow Calendar and Location when the app first asks |
+
+Free terms and limits as checked on 2026-11-25: Splitwise is for personal, non-commercial use and has conservative rate limits. YouTube search allows about 100 searches a day, and videos play only in YouTube's own player (at least 200 by 200, with nothing drawn over it). Telegram watches accounts that use outside apps, so Fabric never sends in bulk. Swiggy production access is by invitation. Twitch streams play only in Twitch's own player. OpenStreetMap's free servers are for light personal use.

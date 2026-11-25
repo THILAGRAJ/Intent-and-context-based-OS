@@ -1,0 +1,789 @@
+//! Apps described as data: one engine for every app with a web API.
+//!
+//! An app's file (`demo/hub/apps/*.json`) lists its web API as MCP-style tools (a name,
+//! what it does, its address and its typed parameters), how the person signs in once, and
+//! how what its tools answer becomes what the person sees. No app has code of its own.
+//!
+//! Who decides what:
+//! - The file decides which calls exist. Nothing else can ever be sent.
+//! - Fixed rules here check every call against its tool: only listed parameters, each of
+//!   its type, every required one present. A tool's `effect` decides in `actions` whether
+//!   the person is asked first, and the parameters it marks `show` are what the question
+//!   shows, exactly as they will be sent.
+//! - The hosted model (ADR 0006) turns the person's words into one call, which only becomes
+//!   a draft with a button: words alone never send, record or pay anything.
+
+use super::{Ask, Change, Cx, Facts, Fail, JobKind, Request, Source, encode};
+use crate::apps::describe::{Action, DataClass, Description, Effect, Field};
+use crate::apps::json::Json;
+use crate::replay::intern;
+use std::collections::HashMap;
+
+/// The activity a request in words becomes.
+pub const DRAFT: &str = "draft";
+pub const CANCEL: &str = "Cancel";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Text,
+    Integer,
+    Decimal,
+    Bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Param {
+    pub name: String,
+    pub kind: Kind,
+    pub optional: bool,
+    /// Shown, under this label, when the call is drafted or asks first.
+    pub show: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Tool {
+    pub name: String,
+    pub about: String,
+    /// The button's verb, for tools the person can press; reads have none.
+    pub button: Option<&'static str>,
+    pub method: &'static str,
+    pub path: String,
+    pub effect: Effect,
+    pub fixed: Vec<(String, String)>,
+    pub params: Vec<Param>,
+}
+
+/// `<path> <op> 0` over one item of an answer.
+#[derive(Clone, Debug)]
+pub struct Cond {
+    path: String,
+    op: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Button {
+    when: Option<Cond>,
+    label: String,
+    tool: String,
+    args: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Show {
+    id: String,
+    read: String,
+    title: String,
+    form: &'static str,
+    keywords: Vec<String>,
+    each: Option<String>,
+    filter: Option<Cond>,
+    lines: Vec<(Option<Cond>, String)>,
+    buttons: Vec<Button>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SignIn {
+    question: String,
+    help: String,
+    header: String,
+    value: String,
+    check: String,
+    keep: Vec<(String, String)>,
+}
+
+/// A call that passed the rules, ready to send.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub tool: String,
+    pub args: Vec<(String, String)>,
+}
+
+pub struct Described {
+    pub app: &'static str,
+    source: &'static str,
+    base: String,
+    light: u32,
+    refresh: u64,
+    importance: u32,
+    fields: Vec<Field>,
+    sign_in: Option<SignIn>,
+    pub tools: Vec<Tool>,
+    show: Vec<Show>,
+    /// The calls behind the buttons on screen, by activity and label.
+    calls: HashMap<(String, String), Call>,
+    /// The latest answer of each read, for the model's context.
+    seen: Vec<(String, String)>,
+}
+
+fn s(j: &Json, k: &str) -> Option<String> {
+    j.get(k).and_then(Json::str).map(String::from)
+}
+
+fn arr<'a>(j: &'a Json, k: &str) -> &'a [Json] {
+    match j.get(k) {
+        Some(Json::Arr(a)) => a,
+        _ => &[],
+    }
+}
+
+fn pairs(j: Option<&Json>) -> Vec<(String, String)> {
+    match j {
+        Some(Json::Obj(m)) => m
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), text(v)?)))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn cond(j: Option<&Json>) -> Option<Cond> {
+    let t = j?.str()?;
+    let mut w = t.split_whitespace();
+    let (path, op, zero) = (w.next()?, w.next()?, w.next()?);
+    (zero == "0" && ["<", ">", "!=", "=="].contains(&op)).then(|| Cond {
+        path: path.into(),
+        op: op.into(),
+    })
+}
+
+fn effect(e: &str) -> Option<Effect> {
+    Some(match e {
+        "none" => Effect::None,
+        "send" => Effect::Send,
+        "share" => Effect::Share,
+        "delete" => Effect::Delete,
+        "money" => Effect::Money,
+        _ => return None,
+    })
+}
+
+fn capability(e: Effect) -> &'static str {
+    match e {
+        Effect::None => "show",
+        Effect::Send => "message",
+        Effect::Share => "share",
+        Effect::Delete => "delete",
+        _ => "record-money",
+    }
+}
+
+impl Described {
+    /// Read an app's file. Anything malformed is refused with the reason, never guessed.
+    pub fn parse(file: &str) -> Result<Described, String> {
+        let j = Json::parse(file).ok_or("not JSON")?;
+        let app = intern(&s(&j, "app").ok_or("no app")?);
+        let base = s(&j, "base").ok_or("no base")?;
+        if !base.starts_with("https://") {
+            return Err("base must be https".into());
+        }
+        let mut tools = vec![];
+        for t in arr(&j, "tools") {
+            let name = s(t, "name").ok_or("tool without name")?;
+            let method = match s(t, "method").as_deref() {
+                Some("GET") => "GET",
+                Some("POST") => "POST",
+                _ => return Err(format!("{name}: method must be GET or POST")),
+            };
+            let mut params = vec![];
+            for p in arr(t, "params") {
+                let kind = match s(p, "type").as_deref() {
+                    Some("text") => Kind::Text,
+                    Some("integer") => Kind::Integer,
+                    Some("decimal") => Kind::Decimal,
+                    Some("boolean") => Kind::Bool,
+                    _ => return Err(format!("{name}: unknown parameter type")),
+                };
+                params.push(Param {
+                    name: s(p, "name").ok_or("parameter without name")?,
+                    kind,
+                    optional: p.get("optional") == Some(&Json::Bool(true)),
+                    show: s(p, "show"),
+                });
+            }
+            tools.push(Tool {
+                about: s(t, "about").unwrap_or_default(),
+                button: s(t, "button").map(|b| intern(&b)),
+                method,
+                path: s(t, "path")
+                    .filter(|p| p.starts_with('/'))
+                    .ok_or("bad path")?,
+                effect: s(t, "effect")
+                    .and_then(|e| effect(&e))
+                    .ok_or(format!("{name}: unknown effect"))?,
+                fixed: pairs(t.get("fixed")),
+                params,
+                name,
+            });
+        }
+        let show = arr(&j, "show")
+            .iter()
+            .map(|v| Show {
+                id: s(v, "id").unwrap_or_else(|| "main".into()),
+                read: s(v, "read").unwrap_or_default(),
+                title: s(v, "title").unwrap_or_else(|| app.into()),
+                form: intern(&s(v, "form").unwrap_or_else(|| "info".into())),
+                keywords: arr(v, "keywords").iter().filter_map(text).collect(),
+                each: s(v, "each"),
+                filter: cond(v.get("where")),
+                lines: arr(v, "lines")
+                    .iter()
+                    .filter_map(|l| Some((cond(l.get("when")), s(l, "text")?)))
+                    .collect(),
+                buttons: arr(v, "buttons")
+                    .iter()
+                    .filter_map(|b| {
+                        Some(Button {
+                            when: cond(b.get("when")),
+                            label: s(b, "label")?,
+                            tool: s(b, "tool")?,
+                            args: pairs(b.get("args")),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        let sign_in = j.get("sign_in").map(|v| SignIn {
+            question: s(v, "question").unwrap_or_else(|| format!("Sign in to {app}")),
+            help: s(v, "help").unwrap_or_default(),
+            header: s(v, "header").unwrap_or_else(|| "Authorization".into()),
+            value: s(v, "value").unwrap_or_else(|| "Bearer {key}".into()),
+            check: s(v, "check").unwrap_or_default(),
+            keep: pairs(v.get("keep")),
+        });
+        let fields = arr(&j, "fields")
+            .iter()
+            .filter_map(|f| {
+                let class = match s(f, "class")?.as_str() {
+                    "public" => DataClass::Public,
+                    "personal" => DataClass::Personal,
+                    "work" => DataClass::Work,
+                    "finance" => DataClass::Finance,
+                    _ => DataClass::Health,
+                };
+                Some(Field {
+                    name: intern(&s(f, "name")?),
+                    class,
+                })
+            })
+            .collect();
+        let num = |k, d: u64| j.get(k).and_then(Json::num).map_or(d, |n| n as u64);
+        Ok(Described {
+            app,
+            source: intern(&s(&j, "source").unwrap_or_else(|| app.into())),
+            base,
+            light: s(&j, "light")
+                .and_then(|l| u32::from_str_radix(&l, 16).ok())
+                .unwrap_or(0x8fa8ff),
+            refresh: num("refresh", 300),
+            importance: num("importance", 2).min(9) as u32,
+            fields,
+            sign_in,
+            tools,
+            show,
+            calls: HashMap::new(),
+            seen: vec![],
+        })
+    }
+
+    /// What the sign-in keeps that is not a credential (the person's own user id).
+    fn open(&self) -> Vec<String> {
+        self.sign_in
+            .as_ref()
+            .map(|s| s.keep.iter().map(|(k, _)| k.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn tool(&self, name: &str) -> Option<&Tool> {
+        self.tools.iter().find(|t| t.name == name)
+    }
+
+    fn signed_out(&self, why: &str) -> Fail {
+        let help = self
+            .sign_in
+            .as_ref()
+            .map(|s| s.help.clone())
+            .unwrap_or_default();
+        Fail::SignIn(Ask {
+            question: self
+                .sign_in
+                .as_ref()
+                .map_or(format!("Sign in to {}", self.app), |s| s.question.clone()),
+            lines: vec![why.into(), help],
+        })
+    }
+
+    /// The rules for one call: its tool exists, only its parameters, each of its type,
+    /// every required one present. Values the person sees are kept exactly as sent.
+    pub fn check(&self, tool: &str, args: &[(String, String)]) -> Result<Call, String> {
+        let t = self.tool(tool).ok_or(format!("no tool {tool}"))?;
+        for (k, v) in args {
+            let p = t
+                .params
+                .iter()
+                .find(|p| &p.name == k)
+                .ok_or(format!("{tool}: no {k}"))?;
+            let ok = match p.kind {
+                Kind::Text => !v.trim().is_empty() && v.len() <= 200,
+                Kind::Integer => v.parse::<u64>().is_ok(),
+                Kind::Decimal => v.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0),
+                Kind::Bool => v == "true" || v == "false",
+            };
+            if !ok {
+                return Err(format!("{tool}: {k} is not a valid {:?}", p.kind));
+            }
+        }
+        if let Some(p) = t
+            .params
+            .iter()
+            .find(|p| !p.optional && !args.iter().any(|(k, _)| k == &p.name))
+        {
+            return Err(format!("{tool}: {} is missing", p.name));
+        }
+        Ok(Call {
+            tool: tool.into(),
+            args: args.to_vec(),
+        })
+    }
+
+    /// The facts a call shows before it runs: the parameters its tool marks `show`.
+    pub fn shown(&self, c: &Call) -> Vec<String> {
+        let Some(t) = self.tool(&c.tool) else {
+            return vec![];
+        };
+        t.params
+            .iter()
+            .filter_map(|p| {
+                let label = p.show.as_ref()?;
+                let v = c.args.iter().find(|(k, _)| k == &p.name)?;
+                Some(format!("{label}: {}", v.1))
+            })
+            .collect()
+    }
+
+    fn send(&self, cx: &Cx, c: &Call) -> Result<Json, Fail> {
+        let t = self.tool(&c.tool).ok_or(Fail::Broken("no tool".into()))?;
+        let mut all = t.fixed.clone();
+        all.extend(c.args.iter().cloned());
+        let url = format!("{}{}", self.base, t.path);
+        let mut r = if t.method == "GET" {
+            let q: Vec<String> = all
+                .iter()
+                .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+                .collect();
+            match q.is_empty() {
+                true => Request::get(&url),
+                false => Request::get(&format!("{url}?{}", q.join("&"))),
+            }
+        } else {
+            Request::form(&url, &all)
+        };
+        if let Some(si) = &self.sign_in {
+            let key = cx
+                .vault
+                .get(self.app, "key")
+                .ok_or_else(|| self.signed_out("Not signed in yet"))?;
+            r = r.header(&si.header, &si.value.replace("{key}", &key));
+        }
+        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
+        match reply.status {
+            200..=299 => Json::parse(&reply.body).ok_or(Fail::Broken("unreadable answer".into())),
+            401 | 403 => {
+                cx.vault.forget(self.app);
+                Err(self.signed_out("The app no longer accepts the sign-in"))
+            }
+            429 => Err(Fail::Wait(600)),
+            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
+        }
+    }
+
+    /// Fill a template from one item of an answer and what the sign-in kept.
+    fn fill(&self, cx: &Cx, template: &str, item: &Json) -> Option<String> {
+        let mut out = String::new();
+        let mut rest = template;
+        while let Some(i) = rest.find('{') {
+            out += &rest[..i];
+            let j = rest[i..].find('}')? + i;
+            let mut parts = rest[i + 1..j].split('|');
+            let path = parts.next()?;
+            let mut v = match pick(item, path).and_then(text) {
+                Some(v) => v,
+                // Never a credential: only what the sign-in chose to keep in the open.
+                None if self.open().iter().any(|k| k == path) => cx.vault.get(self.app, path)?,
+                None => return None,
+            };
+            for f in parts {
+                v = match f.split_once(':') {
+                    Some(("money", cur)) => money(&v, &pick(item, cur).and_then(text)?)?,
+                    _ if f == "abs" => v.trim_start_matches('-').to_string(),
+                    _ if f == "first" => v.split_whitespace().next()?.to_string(),
+                    _ => return None,
+                };
+            }
+            out += &v;
+            rest = &rest[j + 1..];
+        }
+        Some(out + rest)
+    }
+
+    fn render(&mut self, cx: &Cx, sh: &Show, answer: &Json) -> Facts {
+        let items: Vec<&Json> = match &sh.each {
+            Some(p) => match pick(answer, p) {
+                Some(Json::Arr(a)) => a.iter().collect(),
+                _ => vec![],
+            },
+            None => vec![answer],
+        };
+        let mut lines = vec![];
+        let mut actions = vec![];
+        self.calls.retain(|(task, _), _| task != &sh.id);
+        for it in items.into_iter().filter(|it| holds(&sh.filter, it)) {
+            if let Some(l) = sh.lines.iter().find(|(c, _)| holds(c, it)) {
+                lines.extend(self.fill(cx, &l.1, it));
+            }
+            for b in sh.buttons.iter().filter(|b| holds(&b.when, it)) {
+                let label = self.fill(cx, &b.label, it);
+                let args: Option<Vec<_>> = b
+                    .args
+                    .iter()
+                    .map(|(k, v)| Some((k.clone(), self.fill(cx, v, it)?)))
+                    .collect();
+                if let (Some(label), Some(args)) = (label, args) {
+                    match self.check(&b.tool, &args) {
+                        Ok(call) => {
+                            self.calls.insert((sh.id.clone(), label.clone()), call);
+                            actions.push(label);
+                        }
+                        Err(e) => eprintln!("{}: button refused: {e}", self.app),
+                    }
+                }
+            }
+        }
+        Facts {
+            id: sh.id.clone(),
+            title: sh.title.clone(),
+            lines,
+            actions,
+            form: sh.form,
+            importance: self.importance,
+            light: self.light,
+            due_in: None,
+            keywords: sh.keywords.clone(),
+            asked_for: false,
+        }
+    }
+
+    /// The question for the model: the tools the person can use, what they see, and what
+    /// they said. The answer must be one call or a reason.
+    pub fn prompt(&self, cx: &Cx, words: &str) -> Result<String, String> {
+        let mut p = format!(
+            "You turn a person's request into one call to the {} app. Answer only JSON: \
+             {{\"tool\":\"<name>\",\"args\":{{\"<param>\":\"<value>\"}},\"what\":\"<3 to 6 \
+             words>\"}} or {{\"none\":\"<why, in one short sentence>\"}}.\nTools:\n",
+            self.app
+        );
+        for t in self.tools.iter().filter(|t| t.button.is_some()) {
+            let about = self
+                .fill(cx, &t.about, &Json::Null)
+                .unwrap_or(t.about.clone());
+            p += &format!("- {}: {about} Params:", t.name);
+            for a in &t.params {
+                let opt = if a.optional { " optional" } else { "" };
+                p += &format!(" {} ({:?}{opt})", a.name, a.kind);
+            }
+            p += "\n";
+        }
+        for (read, body) in &self.seen {
+            let cut: String = body.chars().take(4000).collect();
+            p += &format!("Latest {read}: {cut}\n");
+        }
+        p += &format!("The person said: {words}\n");
+        // The last line of defence: a prompt that would carry any credential the vault
+        // keeps for this app is not sent at all.
+        let secrets = cx.vault.secrets(self.app, &self.open());
+        if secrets.iter().any(|k| p.contains(k.as_str())) {
+            return Err("that would have shown the model a sign-in, so it was not sent".into());
+        }
+        Ok(p)
+    }
+
+    /// The model's answer to a draft: one checked call with its button, or why not.
+    pub fn draft(&self, answer: &str) -> Result<(String, Call), String> {
+        let j = Json::parse(answer.trim()).ok_or("I couldn't understand that")?;
+        if let Some(why) = s(&j, "none") {
+            return Err(why.chars().take(120).collect());
+        }
+        let tool = s(&j, "tool").ok_or("I couldn't understand that")?;
+        let t = self
+            .tool(&tool)
+            .filter(|t| t.button.is_some())
+            .ok_or("not something I can do")?;
+        let call = self.check(&tool, &pairs(j.get("args")))?;
+        let what: String = s(&j, "what")
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(40)
+            .collect();
+        Ok((
+            format!("{} {what}", t.button.unwrap_or("Do"))
+                .trim()
+                .to_string(),
+            call,
+        ))
+    }
+}
+
+/// What a request in words becomes when it cannot be understood.
+fn unclear(app: &str, light: u32, why: &str) -> Facts {
+    Facts {
+        id: DRAFT.into(),
+        title: format!("{app} didn't get that"),
+        lines: vec![why.into()],
+        actions: vec![CANCEL.into()],
+        form: "info",
+        importance: 4,
+        light,
+        asked_for: true,
+        ..Default::default()
+    }
+}
+
+/// An answer as compact JSON for the model, without any member whose name says it holds
+/// a credential (`token`, `secret`, `password`...).
+pub fn scrubbed(j: &Json) -> String {
+    fn esc(s: &str) -> String {
+        s.chars()
+            .flat_map(|c| match c {
+                '"' => vec!['\\', '"'],
+                '\\' => vec!['\\', '\\'],
+                c if c.is_control() => vec![' '],
+                c => vec![c],
+            })
+            .collect()
+    }
+    match j {
+        Json::Null => "null".into(),
+        Json::Bool(b) => b.to_string(),
+        Json::Num(_) => text(j).unwrap_or_default(),
+        Json::Str(s) => format!("\"{}\"", esc(s)),
+        Json::Arr(a) => format!("[{}]", a.iter().map(scrubbed).collect::<Vec<_>>().join(",")),
+        Json::Obj(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .filter(|(k, _)| !super::secret_name(k))
+                .map(|(k, v)| format!("\"{}\":{}", esc(k), scrubbed(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+/// `a.b.0.c` inside an answer.
+pub fn pick<'a>(j: &'a Json, path: &str) -> Option<&'a Json> {
+    path.split('.')
+        .try_fold(j, |v, k| match k.parse::<usize>() {
+            Ok(i) => v.at(i),
+            Err(_) => v.get(k),
+        })
+}
+
+/// A value as text: strings as they are, whole numbers without a decimal point.
+pub fn text(j: &Json) -> Option<String> {
+    match j {
+        Json::Str(s) => Some(s.clone()),
+        Json::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => Some(format!("{}", *n as i64)),
+        Json::Num(n) => Some(n.to_string()),
+        Json::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn holds(c: &Option<Cond>, item: &Json) -> bool {
+    let Some(c) = c else { return true };
+    let v = pick(item, &c.path)
+        .and_then(text)
+        .and_then(|t| t.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    match c.op.as_str() {
+        "<" => v < 0.0,
+        ">" => v > 0.0,
+        "!=" => v != 0.0,
+        _ => v == 0.0,
+    }
+}
+
+/// Money as people say it: ₹1,240 or ₹1,23,456.78; other currencies by their code.
+pub fn money(amount: &str, currency: &str) -> Option<String> {
+    let v: f64 = amount.trim().parse().ok()?;
+    let minor = (v.abs() * 100.0).round() as i64;
+    let (major, cents) = (minor / 100, minor % 100);
+    let mut digits = major.to_string();
+    if currency == "INR" {
+        // Indian grouping: the last three digits, then pairs.
+        let (head, tail) = digits.split_at(digits.len().saturating_sub(3));
+        let mut h = String::new();
+        for (i, c) in head.chars().enumerate() {
+            if i > 0 && (head.len() - i) % 2 == 0 {
+                h.push(',');
+            }
+            h.push(c);
+        }
+        digits = if h.is_empty() {
+            tail.into()
+        } else {
+            format!("{h},{tail}")
+        };
+    }
+    let sym = if currency == "INR" {
+        "₹".into()
+    } else {
+        format!("{currency} ")
+    };
+    Some(match cents {
+        0 => format!("{sym}{digits}"),
+        c => format!("{sym}{digits}.{c:02}"),
+    })
+}
+
+impl Source for Described {
+    fn description(&self) -> Description {
+        let mut actions: Vec<Action> = self
+            .tools
+            .iter()
+            .filter_map(|t| {
+                Some(Action {
+                    name: t.button?,
+                    capability: capability(t.effect),
+                    effect: t.effect,
+                })
+            })
+            .collect();
+        actions.push(Action {
+            name: CANCEL,
+            capability: "show",
+            effect: Effect::None,
+        });
+        Description {
+            app: self.app,
+            source: self.source,
+            fields: self.fields.clone(),
+            importance: self.importance,
+            refresh: self.refresh,
+            must_show: vec![],
+            actions,
+            ai_written: true,
+        }
+    }
+
+    fn light(&self) -> u32 {
+        self.light
+    }
+
+    fn look(&mut self, cx: &Cx) -> Result<Vec<Change>, Fail> {
+        if self.sign_in.is_some() && cx.vault.get(self.app, "key").is_none() {
+            return Err(self.signed_out("Not signed in yet"));
+        }
+        let mut out = vec![];
+        for sh in self.show.clone() {
+            let answer = self.send(
+                cx,
+                &Call {
+                    tool: sh.read.clone(),
+                    args: vec![],
+                },
+            )?;
+            self.seen.retain(|(r, _)| r != &sh.read);
+            self.seen.push((sh.read.clone(), scrubbed(&answer)));
+            out.push(Change::Show(self.render(cx, &sh, &answer)));
+        }
+        Ok(out)
+    }
+
+    fn act(&mut self, cx: &Cx, task: &str, job: &JobKind) -> Result<Vec<Change>, Fail> {
+        match job {
+            JobKind::Words(w) => {
+                let Some(model) = cx.model else {
+                    let why = "Fabric's AI isn't connected yet, so typed requests can't be read";
+                    return Ok(vec![Change::Show(unclear(self.app, self.light, why))]);
+                };
+                let prompt = match self.prompt(cx, w) {
+                    Ok(p) => p,
+                    Err(why) => return Ok(vec![Change::Show(unclear(self.app, self.light, &why))]),
+                };
+                let answer = model.ask(&prompt).map_err(Fail::Broken)?;
+                Ok(vec![Change::Show(match self.draft(&answer) {
+                    Ok((label, call)) => {
+                        let lines = self.shown(&call);
+                        self.calls.retain(|(t, _), _| t != DRAFT);
+                        self.calls.insert((DRAFT.into(), label.clone()), call);
+                        Facts {
+                            id: DRAFT.into(),
+                            title: label.clone(),
+                            lines,
+                            actions: vec![label, CANCEL.into()],
+                            form: "info",
+                            importance: 5,
+                            light: self.light,
+                            asked_for: true,
+                            ..Default::default()
+                        }
+                    }
+                    Err(why) => unclear(self.app, self.light, &why),
+                })])
+            }
+            JobKind::Action(a) if a == CANCEL => {
+                self.calls.retain(|(t, _), _| t != task);
+                Ok(vec![Change::Gone(task.into())])
+            }
+            JobKind::Action(a) => {
+                let call = self
+                    .calls
+                    .get(&(task.to_string(), a.clone()))
+                    .cloned()
+                    .ok_or(Fail::Broken(format!("no longer offered: {a}")))?;
+                self.send(cx, &call)?;
+                let mut c = vec![];
+                if task == DRAFT {
+                    self.calls.retain(|(t, _), _| t != DRAFT);
+                    c.push(Change::Gone(DRAFT.into()));
+                }
+                c.extend(self.look(cx)?);
+                Ok(c)
+            }
+            JobKind::SignIn(_) => Ok(vec![]),
+        }
+    }
+
+    fn sign_in(&mut self, cx: &Cx, answer: &str) -> Result<(), Fail> {
+        let Some(si) = self.sign_in.clone() else {
+            return Ok(());
+        };
+        let key: String = answer.chars().filter(|c| !c.is_whitespace()).collect();
+        if key.len() < 8 || key.len() > 512 || !key.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(self.signed_out("That doesn't look like a key"));
+        }
+        let t = self
+            .tool(&si.check)
+            .ok_or(Fail::Broken("no sign-in check".into()))?;
+        let r = Request::get(&format!("{}{}", self.base, t.path))
+            .header(&si.header, &si.value.replace("{key}", &key));
+        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
+        let j = (reply.status == 200)
+            .then(|| Json::parse(&reply.body))
+            .flatten()
+            .ok_or_else(|| self.signed_out("The app didn't accept that key"))?;
+        let mut keep = vec![("key".to_string(), key)];
+        for (name, path) in &si.keep {
+            let v = pick(&j, path)
+                .and_then(text)
+                .ok_or(Fail::Broken(format!("no {path}")))?;
+            keep.push((name.clone(), v));
+        }
+        for (k, v) in keep {
+            cx.vault
+                .set(self.app, &k, &v)
+                .map_err(|e| Fail::Broken(format!("could not keep the sign-in: {e}")))?;
+        }
+        Ok(())
+    }
+}

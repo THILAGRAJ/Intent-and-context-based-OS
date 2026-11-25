@@ -122,6 +122,10 @@ pub struct Moment {
     pub timeline: Vec<crate::actions::Entry>,
     /// The AI composer's latest validated suggestion (see `ai`), if any.
     pub suggestion: Option<crate::ai::Suggestion>,
+    /// Apps that are live (see `live`): their actions are carried out by the app itself.
+    pub live: Vec<&'static str>,
+    /// What the person asked live apps to do, waiting to be sent to them.
+    pub jobs: Vec<crate::live::Job>,
 }
 
 impl Moment {
@@ -190,5 +194,79 @@ impl Moment {
             t.window = t.window.max(secs);
         }
         true
+    }
+}
+
+/// How long after the person touches a sign-in question their typed words go to it.
+pub const ASK_SECS: u64 = 120;
+
+impl Moment {
+    /// The Moment's id of an app's activity: each app's activities are kept apart.
+    pub fn live_id(app: &str, id: &str) -> &'static str {
+        crate::replay::intern(&format!("{app}/{id}"))
+    }
+
+    /// A live app's changes to its activities. A new one comes in like any app's
+    /// announcement (through the Gate unless the person asked for it); a known one takes
+    /// the new facts and keeps where the person is with it.
+    pub fn show(&mut self, app: &'static str, changes: &[crate::live::Change], now: u64) {
+        use crate::live::Change;
+        use crate::replay::intern;
+        for c in changes {
+            match c {
+                Change::Gone(id) => {
+                    let id = Self::live_id(app, id);
+                    self.tasks.retain(|t| t.id != id);
+                }
+                Change::Show(f) => {
+                    let id = Self::live_id(app, &f.id);
+                    let actions = f.actions.iter().map(|a| intern(a)).collect();
+                    let keywords = f.keywords.iter().map(|k| intern(k)).collect();
+                    if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+                        t.title = f.title.clone();
+                        t.lines = f.lines.clone();
+                        t.actions = actions;
+                        t.keywords = keywords;
+                        t.importance = f.importance;
+                        t.form = f.form;
+                        if let Some(s) = f.due_in {
+                            t.due_in(now, s);
+                        }
+                        if f.asked_for {
+                            t.last_touch = Some(now);
+                            t.held = false;
+                            t.done_at = None;
+                        }
+                        continue;
+                    }
+                    let mut t = Task::new(id, &f.title, f.light, f.importance);
+                    t.app = app;
+                    t.form = f.form;
+                    t.lines = f.lines.clone();
+                    t.actions = actions;
+                    t.keywords = keywords;
+                    if let Some(s) = f.due_in {
+                        t.due_in(now, s);
+                    }
+                    if f.asked_for {
+                        t.last_touch = Some(now);
+                    }
+                    self.notify(t, !f.asked_for, now);
+                }
+            }
+        }
+    }
+
+    /// The live app whose sign-in question the person touched last, if they touched it in
+    /// the last two minutes and nothing since: their typed words are its answer.
+    pub fn answering(&self, now: u64) -> Option<(&'static str, &'static str)> {
+        let last = self
+            .tasks
+            .iter()
+            .filter(|t| t.last_touch.is_some())
+            .max_by_key(|t| t.last_touch)?;
+        let fresh = last.last_touch.is_some_and(|t| now <= t + ASK_SECS);
+        let ask = Self::live_id(last.app, crate::live::SIGN_IN);
+        (fresh && last.id == ask && self.live.contains(&last.app)).then_some((last.app, ask))
     }
 }

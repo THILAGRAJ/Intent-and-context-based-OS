@@ -21,6 +21,7 @@
 pub mod keyring;
 mod noise;
 pub mod pair;
+pub mod seal;
 
 pub use noise::{Keypair, accept, connect};
 

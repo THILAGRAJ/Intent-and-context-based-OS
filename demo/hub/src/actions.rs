@@ -68,8 +68,17 @@ pub fn effect_of(catalog: &[Description], app: &str, action: &str) -> Effect {
     catalog
         .iter()
         .find(|d| d.app == app)
-        .and_then(|d| d.actions.iter().find(|a| a.name == action))
+        .and_then(|d| d.actions.iter().find(|a| names(a.name, action)))
         .map_or(Effect::Unknown, |a| a.effect)
+}
+
+/// An action is its described verb, alone or followed by what it is for ("Settle with"
+/// covers "Settle with Ravi").
+fn names(verb: &str, action: &str) -> bool {
+    action == verb
+        || action
+            .strip_prefix(verb)
+            .is_some_and(|r| r.starts_with(' '))
 }
 
 fn why(effect: Effect) -> &'static str {
@@ -193,6 +202,27 @@ fn answer(m: &mut Moment, from: Asker, answer: &str, now: u64) -> bool {
 
 fn run(m: &mut Moment, task: &'static str, action: &str, effect: Effect, now: u64) {
     let t = m.tasks.iter_mut().find(|t| t.id == task).expect("checked");
+    if m.live.contains(&t.app) {
+        // A live app carries it out itself and then states the new facts; Fabric cannot
+        // undo what a real app has done, so no undo is offered.
+        let own = task.strip_prefix(t.app).and_then(|r| r.strip_prefix('/'));
+        m.jobs.push(crate::live::Job {
+            app: t.app,
+            task: own.unwrap_or(task).to_string(),
+            kind: crate::live::JobKind::Action(action.to_string()),
+        });
+        t.last_touch = Some(now);
+        m.timeline.push(Entry {
+            at: now,
+            task,
+            action: action.into(),
+            effect,
+            before: t.clone(),
+            undone: false,
+        });
+        m.cause = format!("{}: {}", t.app, action.to_lowercase());
+        return;
+    }
     let before = t.clone();
     let out = carry_out(t.app, action, &t.title, &t.lines);
     t.title = out.title.clone();
@@ -214,12 +244,13 @@ fn run(m: &mut Moment, task: &'static str, action: &str, effect: Effect, now: u6
 }
 
 fn undo(m: &mut Moment, task: &str, now: u64) -> bool {
-    let Some(e) = m
-        .timeline
-        .iter_mut()
-        .rev()
-        .find(|e| e.task == task && !e.undone && undoable(e.effect) && now <= e.at + UNDO_SECS)
-    else {
+    let Some(e) = m.timeline.iter_mut().rev().find(|e| {
+        e.task == task
+            && !e.undone
+            && undoable(e.effect)
+            && now <= e.at + UNDO_SECS
+            && !m.live.contains(&e.before.app)
+    }) else {
         return false;
     };
     e.undone = true;

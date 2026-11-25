@@ -42,6 +42,8 @@ struct Inner {
     next_id: u64,
     devices: Vec<Device>,
     moment: Moment,
+    /// Where jobs for live apps go (the runner), once apps are live.
+    jobs: Option<std::sync::mpsc::Sender<crate::live::Job>>,
 }
 
 impl Hub {
@@ -52,6 +54,7 @@ impl Hub {
                 next_id: 0,
                 devices: vec![],
                 moment,
+                jobs: None,
             }),
         }
     }
@@ -116,12 +119,56 @@ impl Hub {
             Self::refresh(g);
             return done;
         }
-        let known = g.moment.apply_input(from, text, now());
+        let t = now();
+        // While a sign-in question waits for its answer, plain words are not taken at all:
+        // a sign-in must arrive sealed, and a key typed in the open is never echoed.
+        if !text.starts_with("touch:") && g.moment.answering(t).is_some() {
+            g.moment.cause = "sign-ins are typed in their own sealed field".into();
+            Self::refresh(&mut g);
+            return false;
+        }
+        let known = g.moment.apply_input(from, text, t);
+        // Words to a live app's activity go to the app too; it may only draft from them.
+        if known && !text.starts_with("touch:") {
+            let task = g.moment.resolve(text).map(|i| g.moment.tasks[i].clone());
+            if let Some(task) = task.filter(|k| g.moment.live.contains(&k.app)) {
+                let own = task
+                    .id
+                    .strip_prefix(task.app)
+                    .and_then(|r| r.strip_prefix('/'));
+                g.moment.jobs.push(crate::live::Job {
+                    app: task.app,
+                    task: own.unwrap_or(task.id).to_string(),
+                    kind: crate::live::JobKind::Words(text.to_string()),
+                });
+            }
+        }
         if !known {
             g.moment.cause = format!("you said \"{text}\" on your {from}");
         }
         Self::refresh(&mut g);
         known
+    }
+
+    /// The person's sealed answer to a live app's sign-in question. It is taken only if
+    /// that question is on screen and the person touched it in the last two minutes, and
+    /// it goes to the app still sealed.
+    pub fn sealed(&self, task: &str, data: Vec<u8>) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let Some((app, ask)) = g.moment.answering(now()).filter(|(_, ask)| *ask == task) else {
+            return false;
+        };
+        g.moment.jobs.push(crate::live::Job {
+            app,
+            task: crate::live::SIGN_IN.into(),
+            kind: crate::live::JobKind::SignIn(data),
+        });
+        if let Some(q) = g.moment.tasks.iter_mut().find(|q| q.id == ask) {
+            q.last_touch = None;
+        }
+        g.moment.cause = format!("checking your sign-in with {app}");
+        Self::refresh(&mut g);
+        true
     }
 
     /// One recorded input. Touches and words go through the same path as a device's.
@@ -163,6 +210,27 @@ impl Hub {
         true
     }
 
+    /// Make apps live: their descriptions join the catalog (only if valid) and jobs for
+    /// them go to `jobs`.
+    pub fn go_live(
+        &self,
+        descriptions: Vec<crate::apps::describe::Description>,
+        jobs: std::sync::mpsc::Sender<crate::live::Job>,
+    ) {
+        let mut g = self.inner.lock().unwrap();
+        for d in descriptions {
+            match crate::apps::describe::validate(d) {
+                Ok(d) => {
+                    g.moment.live.push(crate::replay::intern(d.app));
+                    g.catalog.retain(|c| c.app != d.app);
+                    g.catalog.push(d);
+                }
+                Err(e) => eprintln!("live app description refused: {e:?}"),
+            }
+        }
+        g.jobs = Some(jobs);
+    }
+
     /// Live facts from an app connection; screens are recomposed if the task is here.
     pub fn apply(&self, u: &crate::apps::Update) {
         let mut g = self.inner.lock().unwrap();
@@ -183,6 +251,12 @@ impl Hub {
     /// Compose for the current ensemble and send each device its screen.
     /// Devices that fail are dropped and the rest are composed again without them.
     fn refresh(g: &mut Inner) {
+        // Jobs leave first, so a live app starts on them while screens are sent.
+        if let Some(tx) = &g.jobs {
+            for j in g.moment.jobs.drain(..) {
+                let _ = tx.send(j);
+            }
+        }
         loop {
             let t = now();
             let slots: Vec<Slot> = g
@@ -330,5 +404,13 @@ pub fn to_link_calm(
             .collect(),
         held: s.held.min(u16::MAX as usize) as u16,
         cause: m.cause.clone(),
+    }
+}
+
+impl crate::live::Sink for Hub {
+    fn changes(&self, app: &'static str, changes: Vec<crate::live::Change>) {
+        let mut g = self.inner.lock().unwrap();
+        g.moment.show(app, &changes, now());
+        Self::refresh(&mut g);
     }
 }

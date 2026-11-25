@@ -1,0 +1,107 @@
+{
+  "app": "Splitwise",
+  "source": "Splitwise, with your own key",
+  "base": "https://secure.splitwise.com/api/v3.0",
+  "light": "5ac8a0",
+  "refresh": 300,
+  "importance": 2,
+  "fields": [
+    {"name": "friends", "class": "personal"},
+    {"name": "balances", "class": "finance"}
+  ],
+  "sign_in": {
+    "question": "Sign in to Splitwise",
+    "help": "Make a key at secure.splitwise.com/apps, then touch here and type it",
+    "header": "Authorization",
+    "value": "Bearer {key}",
+    "check": "get_current_user",
+    "keep": {"me": "user.id"}
+  },
+  "tools": [
+    {
+      "name": "get_current_user",
+      "about": "The signed-in person",
+      "method": "GET", "path": "/get_current_user", "effect": "none"
+    },
+    {
+      "name": "get_friends",
+      "about": "The person's friends with what each owes them (negative: the person owes them)",
+      "method": "GET", "path": "/get_friends", "effect": "none"
+    },
+    {
+      "name": "add_expense",
+      "about": "Record a bill the person paid and split it. users__0 is the person (user id {me}) who paid the whole cost; every friend in it has paid_share 0. The owed shares add up to the cost.",
+      "button": "Add",
+      "method": "POST", "path": "/create_expense", "effect": "money",
+      "fixed": {"group_id": "0"},
+      "params": [
+        {"name": "cost", "type": "decimal", "show": "Total"},
+        {"name": "description", "type": "text", "show": "For"},
+        {"name": "currency_code", "type": "text"},
+        {"name": "users__0__user_id", "type": "integer"},
+        {"name": "users__0__paid_share", "type": "decimal"},
+        {"name": "users__0__owed_share", "type": "decimal", "show": "Your share"},
+        {"name": "users__1__user_id", "type": "integer"},
+        {"name": "users__1__paid_share", "type": "decimal"},
+        {"name": "users__1__owed_share", "type": "decimal", "show": "Their share"},
+        {"name": "users__2__user_id", "type": "integer", "optional": true},
+        {"name": "users__2__paid_share", "type": "decimal", "optional": true},
+        {"name": "users__2__owed_share", "type": "decimal", "optional": true, "show": "Third share"}
+      ]
+    },
+    {
+      "name": "settle_up",
+      "about": "Record that one person paid another back. users__0 paid the amount, users__1 received it.",
+      "button": "Settle with",
+      "method": "POST", "path": "/create_expense", "effect": "money",
+      "fixed": {"group_id": "0", "payment": "true", "description": "Settle up"},
+      "params": [
+        {"name": "cost", "type": "decimal", "show": "Amount"},
+        {"name": "currency_code", "type": "text"},
+        {"name": "users__0__user_id", "type": "integer"},
+        {"name": "users__0__paid_share", "type": "decimal"},
+        {"name": "users__0__owed_share", "type": "decimal"},
+        {"name": "users__1__user_id", "type": "integer"},
+        {"name": "users__1__paid_share", "type": "decimal"},
+        {"name": "users__1__owed_share", "type": "decimal"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "balances",
+      "read": "get_friends",
+      "title": "Who owes whom",
+      "form": "info",
+      "keywords": ["splitwise", "split", "owe", "settle"],
+      "each": "friends",
+      "where": "balance.0.amount != 0",
+      "lines": [
+        {"when": "balance.0.amount < 0", "text": "You owe {first_name} {balance.0.amount|money:balance.0.currency_code}"},
+        {"when": "balance.0.amount > 0", "text": "{first_name} owes you {balance.0.amount|money:balance.0.currency_code}"}
+      ],
+      "buttons": [
+        {
+          "when": "balance.0.amount < 0",
+          "label": "Settle with {first_name}",
+          "tool": "settle_up",
+          "args": {
+            "cost": "{balance.0.amount|abs}", "currency_code": "{balance.0.currency_code}",
+            "users__0__user_id": "{me}", "users__0__paid_share": "{balance.0.amount|abs}", "users__0__owed_share": "0",
+            "users__1__user_id": "{id}", "users__1__paid_share": "0", "users__1__owed_share": "{balance.0.amount|abs}"
+          }
+        },
+        {
+          "when": "balance.0.amount > 0",
+          "label": "Settle with {first_name}",
+          "tool": "settle_up",
+          "args": {
+            "cost": "{balance.0.amount}", "currency_code": "{balance.0.currency_code}",
+            "users__0__user_id": "{id}", "users__0__paid_share": "{balance.0.amount}", "users__0__owed_share": "0",
+            "users__1__user_id": "{me}", "users__1__paid_share": "0", "users__1__owed_share": "{balance.0.amount}"
+          }
+        }
+      ]
+    }
+  ]
+}
