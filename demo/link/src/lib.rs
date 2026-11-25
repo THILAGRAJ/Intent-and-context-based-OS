@@ -110,6 +110,9 @@ pub enum Msg {
     /// Hub to device: a picture an app gave, sent once before a screen that shows it. The
     /// bytes are a QOI image (see `fabric_render::image`).
     Image { name: String, data: Vec<u8> },
+    /// Device to hub: the person's answer to an app's sign-in question (`task`), sealed on
+    /// the device to the hub's key (`fabric_secure::seal`), so only the hub's vault opens it.
+    Sealed { task: String, data: Vec<u8> },
 }
 
 const HELLO: u8 = 1;
@@ -117,6 +120,7 @@ const WELCOME: u8 = 2;
 const SCREEN: u8 = 3;
 const INPUT: u8 = 4;
 const IMAGE: u8 = 5;
+const SEALED: u8 = 6;
 
 #[derive(Default)]
 struct Enc(Vec<u8>);
@@ -270,6 +274,11 @@ impl Msg {
                 e.str(name);
                 e.bytes(data);
             }
+            Msg::Sealed { task, data } => {
+                e.u8(SEALED);
+                e.str(task);
+                e.bytes(data);
+            }
         }
         e.0
     }
@@ -298,6 +307,10 @@ impl Msg {
             INPUT => Msg::Input { text: d.str()? },
             IMAGE => Msg::Image {
                 name: d.str()?,
+                data: d.bytes()?,
+            },
+            SEALED => Msg::Sealed {
+                task: d.str()?,
                 data: d.bytes()?,
             },
             t => return Err(bad(&format!("unknown message type {t}"))),

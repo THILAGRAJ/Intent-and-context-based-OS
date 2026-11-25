@@ -368,3 +368,63 @@ fn a_new_stage_grows_from_its_place_and_nothing_else_fades() {
         assert_eq!(from, was, "the reel grows from where it was");
     }
 }
+
+#[test]
+fn a_sign_in_is_typed_as_dots_sealed_to_the_hub_and_kept_nowhere() {
+    let hub = fabric_secure::Keypair::from_secret([5; 32]);
+    let mut app = App::new("phone".into());
+    app.set_hub(hub.public);
+    let Msg::Screen(mut s) = screen("shoe") else {
+        unreachable!()
+    };
+    s.leader = Item {
+        id: "Splitwise/sign-in".into(),
+        title: "Sign in to Splitwise".into(),
+        form: "ask".into(),
+        share: 70,
+        ..Item::default()
+    };
+    app.on_msg(Msg::Screen(s));
+    settle(&mut app);
+    let ask = app
+        .hits
+        .iter()
+        .find(|h| h.input == "touch:Splitwise/sign-in")
+        .unwrap()
+        .clone();
+    // The touch still goes to the hub, so it knows the answer is coming.
+    let sent = app.on_event(Event::Touch(ask.x + 2, ask.y + 2));
+    assert_eq!(sent.as_deref(), Some("touch:Splitwise/sign-in"));
+    assert_eq!(app.keyboard.take(), Some(true));
+    for k in ["k", "e", "y", "x", "Backspace", "1"] {
+        assert_eq!(
+            app.on_event(Event::Key(k.into())),
+            None,
+            "never sent in the open"
+        );
+    }
+    assert_eq!(app.bar(), "••••");
+    assert!(app.typed.is_empty());
+    assert_eq!(app.on_event(Event::Key("Enter".into())), None);
+    let Some(Msg::Sealed { task, data }) = app.take_sealed() else {
+        panic!("sealed sign-in expected");
+    };
+    assert_eq!(task, "Splitwise/sign-in");
+    assert!(!data.windows(4).any(|w| w == b"key1"));
+    assert_eq!(
+        fabric_secure::seal::open(&hub, "Splitwise", &data).unwrap(),
+        b"key1"
+    );
+    // Nothing is left on the device.
+    assert!(app.sealing.is_none() && app.bar().is_empty());
+}
+
+#[test]
+fn touching_elsewhere_wipes_a_half_typed_sign_in() {
+    let mut app = App::new("phone".into());
+    app.set_hub([5; 32]);
+    app.sealing = Some(("Splitwise/sign-in".into(), b"half".to_vec()));
+    app.on_event(Event::Touch(1, 1));
+    assert!(app.sealing.is_none());
+    assert_eq!(app.take_sealed(), None);
+}

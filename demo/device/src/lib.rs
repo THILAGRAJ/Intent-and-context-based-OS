@@ -144,6 +144,13 @@ pub struct App {
     effects: bool,
     /// Slow frames in a row.
     slow: u32,
+    /// The paired hub's public key, so a sign-in can be sealed to it.
+    hub: Option<[u8; 32]>,
+    /// A sign-in being typed for this question: it never joins `typed`, is shown only as
+    /// dots, and is sealed to the hub and wiped as soon as Enter is pressed.
+    sealing: Option<(String, Vec<u8>)>,
+    /// A sealed sign-in ready to go to the hub.
+    sealed: Option<Msg>,
 }
 
 /// A frame slower than this, many times in a row, turns costly effects off.
@@ -182,6 +189,9 @@ impl App {
             images: Images::new(),
             effects: true,
             slow: 0,
+            hub: None,
+            sealing: None,
+            sealed: None,
         }
     }
 
@@ -192,10 +202,11 @@ impl App {
                 self.on_msg(m);
             }
             while let Some(e) = screen.poll() {
-                if let Some(text) = self.on_event(e)
-                    && let Some(s) = link.lock().unwrap().as_mut()
-                {
-                    let _ = send(s, &Msg::Input { text });
+                let out = self.on_event(e).map(|text| Msg::Input { text });
+                for m in out.into_iter().chain(self.sealed.take()) {
+                    if let Some(s) = link.lock().unwrap().as_mut() {
+                        let _ = send(s, &m);
+                    }
                 }
             }
             if let Some(show) = self.keyboard.take() {
@@ -354,8 +365,79 @@ impl App {
         }
     }
 
+    /// The hub this device is paired with, so sign-ins can be sealed to it.
+    pub fn set_hub(&mut self, key: [u8; 32]) {
+        self.hub = Some(key);
+    }
+
+    /// A sealed sign-in to send to the hub, once the person pressed Enter.
+    pub fn take_sealed(&mut self) -> Option<Msg> {
+        self.sealed.take()
+    }
+
+    /// Whether `id` on the current screen is an app's sign-in question.
+    fn asks(&self, id: &str) -> bool {
+        let s = self.screen.as_ref();
+        s.into_iter()
+            .flat_map(|s| std::iter::once(&s.leader).chain(&s.rest))
+            .any(|i| i.id == id && i.form == "ask")
+    }
+
+    /// Stop typing a sign-in, wiping what was typed.
+    fn stop_sealing(&mut self) {
+        if let Some((_, mut secret)) = self.sealing.take() {
+            wipe(&mut secret);
+        }
+    }
+
+    /// What the typing bar shows: the words, or one dot per character of a sign-in.
+    fn bar(&self) -> String {
+        match &self.sealing {
+            Some((_, secret)) => "•".repeat(String::from_utf8_lossy(secret).chars().count()),
+            None => self.typed.clone(),
+        }
+    }
+
+    /// A key while a sign-in is being typed: kept apart, never in `typed`.
+    fn seal_key(&mut self, k: &str) {
+        match k {
+            "Enter" => {
+                self.keyboard = Some(false);
+                if let (Some((task, mut secret)), Some(hub)) = (self.sealing.take(), self.hub) {
+                    let app = task.split('/').next().unwrap_or("");
+                    if let Ok(data) = fabric_secure::seal::seal(&hub, app, &secret) {
+                        self.sealed = Some(Msg::Sealed { task, data });
+                    }
+                    wipe(&mut secret);
+                }
+            }
+            "Backspace" => {
+                if let Some((_, secret)) = &mut self.sealing {
+                    let mut t = String::from_utf8(std::mem::take(secret)).unwrap_or_default();
+                    t.pop();
+                    *secret = t.into_bytes();
+                }
+            }
+            _ if k.chars().count() == 1 => {
+                if let Some((_, secret)) = &mut self.sealing
+                    && secret.len() < 512
+                {
+                    secret.extend_from_slice(k.as_bytes());
+                }
+            }
+            _ => {}
+        }
+        self.redraw();
+    }
+
     /// Touches and keys. Returns the input to send to the hub, if any.
     pub fn on_event(&mut self, e: Event) -> Option<String> {
+        if let Event::Key(k) = &e
+            && self.sealing.is_some()
+        {
+            self.seal_key(k);
+            return None;
+        }
         match e {
             Event::Touch(x, y) => {
                 self.ripple = Some((x, y, Instant::now()));
@@ -365,6 +447,16 @@ impl App {
                     .rev()
                     .find(|h| h.contains(x, y))
                     .map(|h| h.input.clone());
+                self.stop_sealing();
+                // Touching an app's sign-in question opens a sealed field for its answer.
+                if let Some(id) = input.as_deref().and_then(|i| i.strip_prefix("touch:"))
+                    && self.hub.is_some()
+                    && self.asks(id)
+                {
+                    self.sealing = Some((id.to_string(), Vec::new()));
+                    self.keyboard = Some(true);
+                    self.redraw();
+                }
                 // Tapping Ask opens the keyboard; it is not an input for the hub.
                 if input.as_deref() == Some(ASK) {
                     self.keyboard = Some(true);
@@ -423,7 +515,8 @@ impl App {
 
     fn redraw(&mut self) {
         if self.screen.is_none() && !self.prompt.is_empty() {
-            self.hits = prompt_at(&mut self.frame, self.scale, &self.prompt, &self.typed);
+            let bar = self.bar();
+            self.hits = prompt_at(&mut self.frame, self.scale, &self.prompt, &bar);
             self.new_targets = true;
             self.dirty = true;
         }
@@ -432,7 +525,8 @@ impl App {
             if fabric_render::shares_screen(&self.kind) {
                 self.draw_places(&s, Instant::now());
             } else {
-                self.hits = draw_at(&mut self.frame, &self.kind, self.scale, &s, &self.typed);
+                let bar = self.bar();
+                self.hits = draw_at(&mut self.frame, &self.kind, self.scale, &s, &bar);
             }
             self.new_targets = true;
             self.dirty = true;
@@ -454,6 +548,7 @@ impl App {
         let refs: Vec<(&Item, Shape)> = placed.iter().map(|(i, r)| (i, r.clone())).collect();
         let hidden = (1 + s.rest.len()).saturating_sub(self.places.len()) + s.held as usize;
         let stage = fabric_render::scene::stage(s).clone();
+        let bar = self.bar();
         let mut ui = Ui::new(&mut self.frame, self.scale);
         ui.images = Some(&self.images);
         // A still screen always has its full light and depth; only frames in motion on a
@@ -463,7 +558,7 @@ impl App {
             .as_ref()
             .is_some_and(|m| now.saturating_duration_since(m.start) < MORPH);
         ui.effects = self.effects || !moving;
-        self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &self.typed);
+        self.hits = paint(&mut ui, &refs, Some(&stage), &s.cause, hidden, &bar);
     }
 
     /// Countdowns tick on the device every second; the hub only corrects them.
@@ -612,3 +707,12 @@ pub fn aged(s: &Screen, secs: u32) -> Screen {
 
 #[cfg(test)]
 mod tests;
+
+/// Overwrite a secret before its memory is let go.
+fn wipe(b: &mut Vec<u8>) {
+    for x in b.iter_mut() {
+        // SAFETY: `x` is a valid, aligned byte of `b`; the volatile write is not elided.
+        unsafe { std::ptr::write_volatile(x, 0) };
+    }
+    b.clear();
+}

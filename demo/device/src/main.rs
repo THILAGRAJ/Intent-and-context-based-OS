@@ -40,7 +40,10 @@ fn main() -> std::io::Result<()> {
     };
     let (tx, rx) = channel();
     let link = Link::default();
+    let hub_key = pairing.hub;
     connect_forever(hub, pairing, kind.clone(), link.clone(), tx);
-    App::new(kind).run(screen.as_mut(), &link, &rx);
+    let mut app = App::new(kind);
+    app.set_hub(hub_key);
+    app.run(screen.as_mut(), &link, &rx);
     Ok(())
 }
