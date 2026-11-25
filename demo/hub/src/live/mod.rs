@@ -112,6 +112,14 @@ impl Net for Router<'_> {
     }
 }
 
+/// Where the person is, from the linked phone's own location tool, if it knows.
+pub fn here(devices: &dyn Devices) -> Option<(f64, f64)> {
+    let r = devices.call("phone", "location.here", vec![]).ok()?;
+    let j = crate::apps::json::Json::parse(&r.body)?;
+    let (lat, lon) = (j.get("lat")?.num()?, j.get("lon")?.num()?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
 /// The reverse of `encode`.
 pub fn decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -365,6 +373,40 @@ pub fn looks_secret(words: &str) -> bool {
         || ((5..=8).contains(&w.len()) && digits == w.len()))
 }
 
+/// A route as points from 0 to 1000 in a square, north up, kept to its shape (at most
+/// 128 points, always with both ends), for the device's map piece.
+pub fn fit_route(pts: &[(f64, f64)]) -> Vec<u16> {
+    let ok: Vec<(f64, f64)> = pts
+        .iter()
+        .copied()
+        .filter(|(lon, lat)| lon.is_finite() && lat.is_finite() && lat.abs() <= 90.0)
+        .collect();
+    if ok.len() < 2 {
+        return vec![];
+    }
+    let lat0 = ok.iter().map(|p| p.1).sum::<f64>() / ok.len() as f64;
+    let k = lat0.to_radians().cos().max(0.01);
+    let xy: Vec<(f64, f64)> = ok.iter().map(|(lon, lat)| (lon * k, -lat)).collect();
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for (x, y) in &xy {
+        (x0, y0, x1, y1) = (x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y));
+    }
+    let span = (x1 - x0).max(y1 - y0).max(1e-9);
+    let (cx, cy) = (
+        (1000.0 - (x1 - x0) / span * 1000.0) / 2.0,
+        (1000.0 - (y1 - y0) / span * 1000.0) / 2.0,
+    );
+    let step = xy.len().div_ceil(128).max(1);
+    let mut out = vec![];
+    for (i, (x, y)) in xy.iter().enumerate() {
+        if i % step == 0 || i == xy.len() - 1 {
+            out.push((cx + (x - x0) / span * 1000.0).round().clamp(0.0, 1000.0) as u16);
+            out.push((cy + (y - y0) / span * 1000.0).round().clamp(0.0, 1000.0) as u16);
+        }
+    }
+    out
+}
+
 /// Member names that carry credentials in app answers.
 pub fn secret_name(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -382,6 +424,8 @@ pub struct Cx<'a> {
     pub vault: &'a Vault,
     /// None until the person gives Fabric a hosted model.
     pub model: Option<&'a dyn Model>,
+    /// Where the person is (latitude, longitude), from the phone, if it said.
+    pub here: Option<(f64, f64)>,
     pub now: u64,
 }
 
@@ -402,6 +446,8 @@ pub struct Facts {
     pub light: u32,
     pub due_in: Option<u64>,
     pub keywords: Vec<String>,
+    /// A real route as (longitude, latitude) points, for the map piece.
+    pub route: Vec<(f64, f64)>,
     /// The person is waiting on this one (a draft they asked for, a question): it comes in
     /// at once instead of waiting for a break.
     pub asked_for: bool,
@@ -454,6 +500,10 @@ pub trait Source: Send {
     fn light(&self) -> u32 {
         0x8fa8ff
     }
+    /// Whether it reaches the internet (false: only the phone's own tools).
+    fn web(&self) -> bool {
+        true
+    }
     /// What is true now.
     fn look(&mut self, cx: &Cx) -> Result<Vec<Change>, Fail>;
     /// Carry out an action or take the person's words. Never called with a sign-in.
@@ -475,6 +525,7 @@ fn shown(app: &str, light: u32, fail: &Fail) -> Vec<Change> {
             lines: a.lines.clone(),
             actions: vec![],
             effects: vec![],
+            route: vec![],
             form: "ask",
             importance: 4,
             light,
@@ -574,13 +625,23 @@ impl Runner {
 }
 
 /// The apps described as data (`demo/hub/apps`), built into the hub.
-pub const FILES: [(&str, &str); 3] = [
+pub const FILES: [(&str, &str); 4] = [
     ("splitwise", include_str!("../../apps/splitwise.json")),
     ("calendar", include_str!("../../apps/calendar.json")),
     ("alarms", include_str!("../../apps/alarms.json")),
+    ("maps", include_str!("../../apps/maps.json")),
 ];
 
 /// The live apps this hub runs. A file that does not pass the rules is left out, loudly.
+/// The internet, when the hub runs without it (`FABRIC_OFFLINE`): every request fails.
+pub struct Offline;
+
+impl Net for Offline {
+    fn send(&self, _: &Request) -> Result<Reply, String> {
+        Err("offline".into())
+    }
+}
+
 pub fn sources() -> Vec<Box<dyn Source>> {
     let mut out: Vec<Box<dyn Source>> = vec![];
     for (name, text) in FILES {

@@ -3,12 +3,21 @@
 //! `demo/hub/apps/phone-*.json`); the phone only answers, it decides nothing.
 //!
 //! Adding an event opens the phone's own calendar with it filled in, so the person saves it
-//! there. Reading the calendar needs the person's permission, asked for once.
+//! there; setting an alarm opens the Clock app with it filled in. Reading the calendar and
+//! the location needs the person's permission, asked for once on the main thread when the
+//! app opens (`ask`); the tools here only check it.
 
 use crate::jni::{JObject, Jni, boolean, int, long, obj};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const READ_CALENDAR: &str = "android.permission.READ_CALENDAR";
+const FINE_LOCATION: &str = "android.permission.ACCESS_FINE_LOCATION";
+const COARSE_LOCATION: &str = "android.permission.ACCESS_COARSE_LOCATION";
+/// What `ask` asks for.
+pub const ASKED: [&str; 3] = [READ_CALENDAR, FINE_LOCATION, COARSE_LOCATION];
+/// Events read at most, so one day never fills the hub's screen or Java's reference table.
+const MAX_EVENTS: usize = 8;
+const MAX_ROWS: usize = 64;
 const NEW_TASK: i32 = 0x1000_0000;
 
 fn now_ms() -> i64 {
@@ -60,6 +69,7 @@ pub fn call(j: &Jni, tool: &str, args: &[(String, String)]) -> (u16, String) {
         "calendar.add" => add_event(j, args),
         "alarm.next" => next_alarm(j),
         "alarm.set" => set_alarm(j, args),
+        "location.here" => here(j),
         _ => Err("no such tool".into()),
     });
     match r {
@@ -79,26 +89,49 @@ fn offset(j: &Jni, at: i64) -> Result<i64, String> {
     Ok(j.call_int(tz, "getOffset", "(J)I", &[long(at)])? as i64)
 }
 
-/// Whether the person allowed reading the calendar; asks once if not.
+/// Whether the person allowed `permission`.
 fn allowed(j: &Jni, permission: &str) -> Result<bool, String> {
     let p = j.string(permission)?;
     let sig = "(Ljava/lang/String;)I";
-    if j.call_int(j.activity, "checkSelfPermission", sig, &[obj(p)])? == 0 {
-        return Ok(true);
+    let ok = j.call_int(j.activity, "checkSelfPermission", sig, &[obj(p)])? == 0;
+    j.drop(p);
+    Ok(ok)
+}
+
+/// Ask once for what the tools need and is not yet allowed. Android shows its own prompt;
+/// this must run on the main thread (NativeActivity's `onCreate`).
+pub fn ask(j: &Jni) -> Result<(), String> {
+    let mut missing = vec![];
+    for p in ASKED {
+        if !allowed(j, p)? {
+            missing.push(p);
+        }
     }
-    let all = j.strings(&[permission])?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let all = j.strings(&missing)?;
     j.call_void(
         j.activity,
         "requestPermissions",
         "([Ljava/lang/String;I)V",
         &[obj(all), int(1)],
-    )?;
-    Ok(false)
+    )
+}
+
+/// What the screen says when the person has not allowed something.
+fn not_allowed(what: &str) -> String {
+    format!(
+        "{{\"allowed\":false,\"events\":[],\"note\":{}}}",
+        q(&format!(
+            "Allow Fabric to read your {what} in the phone's settings"
+        ))
+    )
 }
 
 fn today(j: &Jni) -> Result<String, String> {
     if !allowed(j, READ_CALENDAR)? {
-        return Ok("{\"allowed\":false,\"events\":[]}".into());
+        return Ok(not_allowed("calendar"));
     }
     let now = now_ms();
     let off = offset(j, now)?;
@@ -143,8 +176,25 @@ fn today(j: &Jni) -> Result<String, String> {
     if c.is_null() {
         return Ok("{\"allowed\":true,\"events\":[]}".into());
     }
+    // The cursor is closed whatever happens while reading it.
+    let events = read_events(j, c, now, off);
+    let closed = j.call_void(c, "close", "()V", &[]);
+    let events = events?;
+    closed?;
+    Ok(format!(
+        "{{\"allowed\":true,\"events\":[{}]}}",
+        events.join(",")
+    ))
+}
+
+fn read_events(j: &Jni, c: JObject, now: i64, off: i64) -> Result<Vec<String>, String> {
     let mut events = vec![];
-    while events.len() < 8 && j.call_bool(c, "moveToNext", "()Z", &[])? {
+    let mut rows = 0;
+    while events.len() < MAX_EVENTS
+        && rows < MAX_ROWS
+        && j.call_bool(c, "moveToNext", "()Z", &[])?
+    {
+        rows += 1;
         let s = j.call(c, "getString", "(I)Ljava/lang/String;", &[int(0)])?;
         let title = j.text(s);
         j.drop(s);
@@ -169,11 +219,7 @@ fn today(j: &Jni) -> Result<String, String> {
             q(&place),
         ));
     }
-    j.call_void(c, "close", "()V", &[])?;
-    Ok(format!(
-        "{{\"allowed\":true,\"events\":[{}]}}",
-        events.join(",")
-    ))
+    Ok(events)
 }
 
 fn next_alarm(j: &Jni) -> Result<String, String> {
@@ -200,6 +246,52 @@ fn next_alarm(j: &Jni) -> Result<String, String> {
         q(&clock(at, offset(j, at)?)),
         ((at - now) / 1000).max(0)
     ))
+}
+
+/// The phone's last known place, from whichever provider knows one (no new fix is asked
+/// for, so this never waits or wakes the GPS).
+fn here(j: &Jni) -> Result<String, String> {
+    if !allowed(j, FINE_LOCATION)? && !allowed(j, COARSE_LOCATION)? {
+        return Ok("{\"allowed\":false}".into());
+    }
+    let name = j.string("location")?;
+    let lm = j.call(
+        j.activity,
+        "getSystemService",
+        "(Ljava/lang/String;)Ljava/lang/Object;",
+        &[obj(name)],
+    )?;
+    let now = now_ms();
+    let mut best: Option<(i64, f64, f64)> = None;
+    for provider in ["fused", "gps", "network"] {
+        let p = j.string(provider)?;
+        // A provider this phone lacks throws; that is only "not known here".
+        let at = j.call(
+            lm,
+            "getLastKnownLocation",
+            "(Ljava/lang/String;)Landroid/location/Location;",
+            &[obj(p)],
+        );
+        j.drop(p);
+        let Ok(at) = at else { continue };
+        if at.is_null() {
+            continue;
+        }
+        let when = j.call_long(at, "getTime", "()J", &[])?;
+        let lat = j.call_double(at, "getLatitude", "()D", &[])?;
+        let lon = j.call_double(at, "getLongitude", "()D", &[])?;
+        j.drop(at);
+        if best.is_none_or(|(w, _, _)| when > w) {
+            best = Some((when, lat, lon));
+        }
+    }
+    Ok(match best {
+        Some((when, lat, lon)) => format!(
+            "{{\"lat\":{lat:.6},\"lon\":{lon:.6},\"age_secs\":{}}}",
+            ((now - when) / 1000).max(0)
+        ),
+        None => "{}".into(),
+    })
 }
 
 fn intent(j: &Jni, action: &str) -> Result<JObject, String> {
@@ -251,12 +343,13 @@ fn set_alarm(j: &Jni, args: &[(String, String)]) -> Result<String, String> {
     if let Some(label) = arg(args, "label") {
         put_str(j, i, "android.intent.extra.alarm.MESSAGE", label)?;
     }
+    // The Clock app shows the alarm, so the person sees it and confirms it there.
     let k = j.string("android.intent.extra.alarm.SKIP_UI")?;
     j.call(
         i,
         "putExtra",
         "(Ljava/lang/String;Z)Landroid/content/Intent;",
-        &[obj(k), boolean(true)],
+        &[obj(k), boolean(false)],
     )?;
     start(j, i)?;
     Ok(format!("{{\"set\":{}}}", q(&format!("{h:02}:{m:02}"))))
@@ -306,5 +399,6 @@ mod tests {
         assert_eq!(next_at(0, ist, 7, 0), 90 * 60_000);
         assert_eq!(next_at(0, ist, 5, 0), 86_400_000 - 30 * 60_000);
         assert_eq!(q("a\"b\n"), "\"a\\\"b \"");
+        assert!(not_allowed("calendar").contains("\"note\":\"Allow Fabric"));
     }
 }

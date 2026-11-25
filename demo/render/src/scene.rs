@@ -964,24 +964,62 @@ fn streets(ui: &mut Ui, i: &Item, x0: f32, y0: f32, w: f32, h: f32, a: u32) {
 }
 
 /// A trip's route as a faint line across the scene, for when it is not the stage.
+/// The app's own road when it gave one, else a sketch from the bottom to where it goes.
 fn faint_route(ui: &mut Ui, i: &Item, r: Rect) {
     let (w, h) = (r.w as f32, r.h as f32);
-    let pts: Vec<(f32, f32)> = (0..=30)
-        .map(|k| {
-            let p = k as f32 / 30.0;
-            (
-                w * (0.08 + 0.85 * p) + (p * TAU).sin() * w * 0.04,
-                h * (1.0 - p),
-            )
-        })
-        .collect();
+    let real = road(i, w * 0.08, h * 0.05, w * 0.85, h * 0.9);
+    let pts: Vec<(f32, f32)> = real.clone().unwrap_or_else(|| {
+        (0..=30)
+            .map(|k| {
+                let p = k as f32 / 30.0;
+                (
+                    w * (0.08 + 0.85 * p) + (p * TAU).sin() * w * 0.04,
+                    h * (1.0 - p),
+                )
+            })
+            .collect()
+    });
     ui.curve(&pts, 2.0, ROUTE, 60);
-    let at = pts[((progress(i).unwrap_or(0.1) * 30.0) as usize).min(30)];
+    // A real road starts where the person is; a sketch shows how far along the trip is.
+    let at = match real {
+        Some(_) => pts[0],
+        None => pts[((progress(i).unwrap_or(0.1) * 30.0) as usize).min(30)],
+    };
     ui.arc(at.0, at.1, 3.0, 6.0, 0.0, TAU, FG, 120);
+}
+
+/// The app's real road (`Item.route`, in a 0..1000 square) fitted, keeping its shape, into
+/// the box at `x, y` sized `w` by `h`; None when the app gave no road.
+fn road(i: &Item, x: f32, y: f32, w: f32, h: f32) -> Option<Vec<(f32, f32)>> {
+    if i.route.len() < 4 {
+        return None;
+    }
+    let side = w.min(h);
+    let (x0, y0) = (x + (w - side) / 2.0, y + (h - side) / 2.0);
+    Some(
+        i.route
+            .chunks_exact(2)
+            .map(|p| {
+                (
+                    x0 + p[0] as f32 / 1000.0 * side,
+                    y0 + p[1] as f32 / 1000.0 * side,
+                )
+            })
+            .collect(),
+    )
 }
 
 /// The trip's route across its space, with the car where the trip is now.
 fn route(ui: &mut Ui, i: &Item, r: Rect) {
+    if let Some(pts) = road(
+        i,
+        r.x as f32 + r.w as f32 * 0.6,
+        r.y as f32 + r.h as f32 * 0.08,
+        r.w as f32 * 0.34,
+        r.h as f32 * 0.86,
+    ) {
+        return real_route(ui, &pts);
+    }
     let mut s = Seed::new(&i.id);
     let bend = s.next();
     let (x0, y0, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
@@ -1001,6 +1039,17 @@ fn route(ui: &mut Ui, i: &Item, r: Rect) {
     ui.glow(at.0, at.1, 46.0, ROUTE, 120);
     ui.arc(at.0, at.1, 6.0, 12.0, 0.0, TAU, FG, 250);
     let end = pts[40];
+    ui.arc(end.0, end.1, 7.0, 2.5, 0.0, TAU, ROUTE, 230);
+}
+
+/// The app's real route, kept to its shape, beside the trip's words (they keep the first
+/// three fifths), from where the person is (the glowing dot) to the end.
+fn real_route(ui: &mut Ui, pts: &[(f32, f32)]) {
+    ui.curve(pts, 9.0, ROUTE, 26);
+    ui.curve(pts, 3.0, ROUTE, 150);
+    let (at, end) = (pts[0], pts[pts.len() - 1]);
+    ui.glow(at.0, at.1, 46.0, ROUTE, 120);
+    ui.arc(at.0, at.1, 6.0, 12.0, 0.0, TAU, FG, 250);
     ui.arc(end.0, end.1, 7.0, 2.5, 0.0, TAU, ROUTE, 230);
 }
 

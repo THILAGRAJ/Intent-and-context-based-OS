@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Today's events, read for the hub; asked for once, on first use. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Where the phone is, for maps: the last known place only, never tracked. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Setting an alarm in the phone's own Clock app. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <application android:label="Fabric" android:hasCode="false">

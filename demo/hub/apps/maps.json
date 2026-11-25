@@ -1,0 +1,90 @@
+{
+  "app": "Maps",
+  "source": "OpenStreetMap (places from Nominatim, routes from OSRM)",
+  "base": "https://nominatim.openstreetmap.org",
+  "light": "5aa9ff",
+  "refresh": 30,
+  "importance": 3,
+  "headers": {"User-Agent": "Fabric/0.1 (personal OS, light use)"},
+  "fields": [
+    {"name": "places", "class": "public"},
+    {"name": "route", "class": "personal"}
+  ],
+  "tools": [
+    {
+      "name": "search",
+      "about": "Find places by name or kind (\"pharmacy\", \"Cubbon Park\"), near the person when they say \"near me\". q is what to look for.",
+      "method": "GET", "path": "/search", "effect": "none", "ask": true,
+      "fixed": {"format": "jsonv2", "limit": "4"},
+      "defaults": {"viewbox": "{here.box}"},
+      "params": [
+        {"name": "q", "type": "text"},
+        {"name": "viewbox", "type": "text", "optional": true},
+        {"name": "bounded", "type": "integer", "optional": true}
+      ]
+    },
+    {
+      "name": "go",
+      "about": "Start directions to a place",
+      "button": "Go to", "local": "keep", "method": "GET", "effect": "none",
+      "params": [
+        {"name": "lat", "type": "decimal"},
+        {"name": "lon", "type": "decimal"},
+        {"name": "name", "type": "text"}
+      ]
+    },
+    {
+      "name": "stop",
+      "about": "Stop directions",
+      "button": "Stop", "local": "forget", "method": "GET", "effect": "none"
+    },
+    {
+      "name": "route",
+      "about": "Driving directions between two points",
+      "method": "GET", "effect": "none",
+      "url": "https://router.project-osrm.org/route/v1/driving/{from_lon},{from_lat};{to_lon},{to_lat}",
+      "fixed": {"steps": "true", "overview": "simplified", "geometries": "geojson"},
+      "params": [
+        {"name": "from_lon", "type": "decimal"},
+        {"name": "from_lat", "type": "decimal"},
+        {"name": "to_lon", "type": "decimal"},
+        {"name": "to_lat", "type": "decimal"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "places",
+      "read": "search",
+      "on_ask": true,
+      "title": "Places",
+      "form": "info",
+      "keywords": ["find", "near", "where is", "place"],
+      "each": "",
+      "lines": [{"text": "{name|cap}"}],
+      "buttons": [
+        {"label": "Go to {name}", "tool": "go", "args": {"lat": "{lat}", "lon": "{lon}", "name": "{name}"}}
+      ],
+      "model_sees": ["name"]
+    },
+    {
+      "id": "route",
+      "read": "route",
+      "args": {"from_lon": "{here.lon}", "from_lat": "{here.lat}", "to_lon": "{kept.lon}", "to_lat": "{kept.lat}"},
+      "title": "{kept.name} · {routes.0.duration|min}",
+      "form": "trip",
+      "keywords": ["route", "directions", "navigate", "way"],
+      "due": "routes.0.duration",
+      "route": "routes.0.geometry.coordinates",
+      "each": "routes.0.legs.0.steps",
+      "max": 3,
+      "lines": [
+        {"when": "maneuver.type == depart", "text": "Start on {name} · {distance|km}"},
+        {"when": "maneuver.type == arrive", "text": "Arrive at {kept.name}"},
+        {"text": "{maneuver.modifier|cap} onto {name} · {distance|km}"}
+      ],
+      "root_buttons": [{"label": "Stop", "tool": "stop", "args": {}}],
+      "model_sees": []
+    }
+  ]
+}

@@ -700,3 +700,21 @@ fn when_one_activity_rises_the_rest_stay_where_they_are() {
         assert!(moved < 70.0, "{id} moved {moved} px");
     }
 }
+
+#[test]
+fn a_real_route_is_drawn_where_the_trip_sits() {
+    let paint = |route: Vec<u16>| {
+        let mut s = shaped();
+        s.rest[0].route = route;
+        let mut cv = Canvas::new(360, 760);
+        draw_at(&mut cv, "phone", 1, &s, "");
+        cv
+    };
+    let (made_up, real) = (paint(vec![]), paint(vec![0, 1000, 400, 500, 1000, 0]));
+    assert_ne!(
+        made_up.px, real.px,
+        "the road from the map replaces the sketched one"
+    );
+    // A route too short to be a road falls back to the sketch, never a broken line.
+    assert_eq!(paint(vec![500, 500]).px, made_up.px);
+}

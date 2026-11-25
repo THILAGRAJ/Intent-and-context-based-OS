@@ -30,7 +30,7 @@
       "id": "today",
       "read": "today",
       "title": "{events.0.title} at {events.0.at}",
-      "empty": "Nothing more today",
+      "empty": ["{note}", "Nothing more today"],
       "due": "events.0.in_secs",
       "form": "agenda",
       "keywords": ["calendar", "meeting", "event", "schedule", "remind"],

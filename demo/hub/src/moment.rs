@@ -42,6 +42,8 @@ pub struct Task {
     /// The app's pieces, most important first (see `scene::pieces`); empty means the
     /// usual ones for its form.
     pub pieces: Vec<&'static str>,
+    /// The real route, if its app gave one (see `fabric_link::Item::route`).
+    pub route: Vec<u16>,
     /// For a live app's activity, each action's effect as the app's call states it.
     pub effects: Vec<(&'static str, crate::apps::describe::Effect)>,
 }
@@ -69,6 +71,7 @@ impl Task {
             mentions: vec![],
             image: "",
             pieces: vec![],
+            route: vec![],
             effects: vec![],
         }
     }
@@ -238,6 +241,7 @@ impl Moment {
                         t.effects = effects;
                         t.keywords = keywords;
                         t.importance = f.importance;
+                        t.route = crate::live::fit_route(&f.route);
                         t.form = f.form;
                         if let Some(s) = f.due_in {
                             // Keep the bar's full length from when the deadline first showed.
@@ -258,6 +262,7 @@ impl Moment {
                     t.actions = actions;
                     t.effects = effects;
                     t.keywords = keywords;
+                    t.route = crate::live::fit_route(&f.route);
                     if let Some(s) = f.due_in {
                         t.due_in(now, s);
                     }

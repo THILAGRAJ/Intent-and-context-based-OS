@@ -51,6 +51,30 @@ pub struct Tool {
     pub effect: Effect,
     pub fixed: Vec<(String, String)>,
     pub params: Vec<Param>,
+    /// A full address on another host of the same app (a map's search and its routes).
+    pub url: Option<String>,
+    /// Sends nothing: pressing it only keeps its arguments (a place to go) for the app's
+    /// reads, or forgets them.
+    pub local: Option<Local>,
+    /// A read the person may ask for in words; it runs at once and shows its answer.
+    pub ask: bool,
+    /// Values sent when the call does not give them, filled from where the person is or
+    /// what is kept (`{here.box}`: about 5 km around them); left out if they cannot be.
+    pub defaults: Vec<(String, String)>,
+}
+
+impl Tool {
+    /// Whether the person's words may turn into this tool: a button that sends, or a read
+    /// they may ask for.
+    fn wordable(&self) -> bool {
+        (self.button.is_some() && self.local.is_none()) || self.ask
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Local {
+    Keep,
+    Forget,
 }
 
 /// `<path> <op> 0` over one item of an answer.
@@ -58,6 +82,8 @@ pub struct Tool {
 pub struct Cond {
     path: String,
     op: String,
+    /// "0" compares numbers; any other word compares the text (`maneuver.type == arrive`).
+    to: String,
 }
 
 #[derive(Clone, Debug)]
@@ -79,10 +105,21 @@ pub struct Show {
     filter: Option<Cond>,
     lines: Vec<(Option<Cond>, String)>,
     buttons: Vec<Button>,
+    /// The read's arguments, filled from what is kept and where the person is; if one
+    /// cannot be filled, the activity is not shown.
+    args: Vec<(String, String)>,
+    /// Shown only after the person asked for it in words (search results).
+    on_ask: bool,
+    /// Buttons for the activity as a whole, not for each item.
+    root_buttons: Vec<Button>,
+    /// Where in the answer the route is, as [longitude, latitude] points.
+    route: Option<String>,
+    /// At most this many lines.
+    max: usize,
     /// Where in the answer the seconds to its deadline are (the next meeting, the alarm).
     due: Option<String>,
-    /// The title when there is nothing to show, or the title cannot be filled.
-    empty: Option<String>,
+    /// Titles tried in order when the title cannot be filled (nothing to show).
+    empty: Vec<String>,
     /// The only parts of each item the model may see (ADR 0006: Finance not by default,
     /// Personal minimised). Empty: the model sees nothing of this read.
     model_sees: Vec<String>,
@@ -120,6 +157,12 @@ pub struct Described {
     calls: HashMap<(String, String), Call>,
     /// The latest answer of each read, for the model's context.
     seen: Vec<(String, String)>,
+    /// Headers every request carries (who is asking, for services that want to know).
+    headers: Vec<(String, String)>,
+    /// What a `keep` button kept (a place to go), for the app's reads: `{kept.name}`.
+    kept: Vec<(String, String)>,
+    /// The arguments of each read the person asked for in words.
+    asked: HashMap<String, Vec<(String, String)>>,
 }
 
 fn s(j: &Json, k: &str) -> Option<String> {
@@ -146,11 +189,33 @@ fn pairs(j: Option<&Json>) -> Vec<(String, String)> {
 fn cond(j: Option<&Json>) -> Option<Cond> {
     let t = j?.str()?;
     let mut w = t.split_whitespace();
-    let (path, op, zero) = (w.next()?, w.next()?, w.next()?);
-    (zero == "0" && ["<", ">", "!=", "=="].contains(&op)).then(|| Cond {
+    let (path, op, to) = (w.next()?, w.next()?, w.next()?);
+    let ok = match to {
+        "0" => ["<", ">", "!=", "=="].contains(&op),
+        _ => ["!=", "=="].contains(&op),
+    };
+    ok.then(|| Cond {
         path: path.into(),
         op: op.into(),
+        to: to.into(),
     })
+}
+
+fn buttons(j: Option<&Json>) -> Vec<Button> {
+    let all = match j {
+        Some(Json::Arr(a)) => a.as_slice(),
+        _ => &[],
+    };
+    all.iter()
+        .filter_map(|b| {
+            Some(Button {
+                when: cond(b.get("when")),
+                label: s(b, "label")?,
+                tool: s(b, "tool")?,
+                args: pairs(b.get("args")),
+            })
+        })
+        .collect()
 }
 
 fn effect(e: &str) -> Option<Effect> {
@@ -213,11 +278,22 @@ impl Described {
                 method,
                 path: s(t, "path")
                     .filter(|p| p.starts_with('/'))
+                    .or_else(|| {
+                        (t.get("url").is_some() || t.get("local").is_some()).then(String::new)
+                    })
                     .ok_or("bad path")?,
                 effect: s(t, "effect")
                     .and_then(|e| effect(&e))
                     .ok_or(format!("{name}: unknown effect"))?,
                 fixed: pairs(t.get("fixed")),
+                url: s(t, "url").filter(|u| u.starts_with("https://")),
+                local: match s(t, "local").as_deref() {
+                    Some("keep") => Some(Local::Keep),
+                    Some("forget") => Some(Local::Forget),
+                    _ => None,
+                },
+                ask: t.get("ask") == Some(&Json::Bool(true)) && method == "GET",
+                defaults: pairs(t.get("defaults")),
                 params,
                 name,
             });
@@ -236,20 +312,19 @@ impl Described {
                     .iter()
                     .filter_map(|l| Some((cond(l.get("when")), s(l, "text")?)))
                     .collect(),
-                buttons: arr(v, "buttons")
-                    .iter()
-                    .filter_map(|b| {
-                        Some(Button {
-                            when: cond(b.get("when")),
-                            label: s(b, "label")?,
-                            tool: s(b, "tool")?,
-                            args: pairs(b.get("args")),
-                        })
-                    })
-                    .collect(),
+                buttons: buttons(v.get("buttons")),
                 model_sees: arr(v, "model_sees").iter().filter_map(text).collect(),
                 due: s(v, "due"),
-                empty: s(v, "empty"),
+                empty: match v.get("empty") {
+                    Some(Json::Arr(a)) => a.iter().filter_map(text).collect(),
+                    Some(e) => text(e).into_iter().collect(),
+                    None => vec![],
+                },
+                args: pairs(v.get("args")),
+                on_ask: v.get("on_ask") == Some(&Json::Bool(true)),
+                root_buttons: buttons(v.get("root_buttons")),
+                route: s(v, "route"),
+                max: v.get("max").and_then(Json::num).map_or(4, |n| n as usize),
             })
             .collect();
         let sign_in = j.get("sign_in").map(|v| SignIn {
@@ -292,6 +367,9 @@ impl Described {
             show,
             calls: HashMap::new(),
             seen: vec![],
+            headers: pairs(j.get("headers")),
+            kept: vec![],
+            asked: HashMap::new(),
         })
     }
 
@@ -379,7 +457,24 @@ impl Described {
         let t = self.tool(&c.tool).ok_or(Fail::Broken("no tool".into()))?;
         let mut all = t.fixed.clone();
         all.extend(c.args.iter().cloned());
-        let url = format!("{}{}", self.base, t.path);
+        for (k, tpl) in &t.defaults {
+            if !all.iter().any(|(n, _)| n == k)
+                && let Some(v) = self.fill(cx, tpl, &Json::Null)
+            {
+                all.push((k.clone(), v));
+            }
+        }
+        let mut url = match &t.url {
+            Some(u) => u.clone(),
+            None => format!("{}{}", self.base, t.path),
+        };
+        // Arguments named in the address go there, encoded, and not again in the query.
+        all.retain(|(k, v)| {
+            let slot = format!("{{{k}}}");
+            let inside = url.contains(&slot);
+            url = url.replace(&slot, &encode(v));
+            !inside
+        });
         let mut r = if t.method == "GET" {
             let q: Vec<String> = all
                 .iter()
@@ -392,6 +487,9 @@ impl Described {
         } else {
             Request::form(&url, &all)
         };
+        for (k, v) in &self.headers {
+            r = r.header(k, v);
+        }
         if let Some(si) = &self.sign_in {
             let key = cx
                 .vault
@@ -422,6 +520,22 @@ impl Described {
             let path = parts.next()?;
             let mut v = match pick(item, path).and_then(text) {
                 Some(v) => v,
+                None if path.starts_with("kept.") => {
+                    let k = &path[5..];
+                    self.kept.iter().find(|(n, _)| n == k)?.1.clone()
+                }
+                None if path == "here.lat" => format!("{:.5}", cx.here?.0),
+                None if path == "here.lon" => format!("{:.5}", cx.here?.1),
+                None if path == "here.box" => {
+                    let (lat, lon) = cx.here?;
+                    format!(
+                        "{:.3},{:.3},{:.3},{:.3}",
+                        lon - 0.05,
+                        lat + 0.05,
+                        lon + 0.05,
+                        lat - 0.05
+                    )
+                }
                 // Never a credential: only what the sign-in chose to keep in the open.
                 None if self.open().iter().any(|k| k == path) => cx.vault.get(self.app, path)?,
                 None => return None,
@@ -431,6 +545,15 @@ impl Described {
                     Some(("money", cur)) => money(&v, &pick(item, cur).and_then(text)?)?,
                     _ if f == "abs" => v.trim_start_matches('-').to_string(),
                     _ if f == "first" => v.split_whitespace().next()?.to_string(),
+                    _ if f == "km" => distance(v.parse().ok()?),
+                    _ if f == "min" => {
+                        format!("{} min", (v.parse::<f64>().ok()? / 60.0).ceil().max(1.0))
+                    }
+                    _ if f == "cap" => {
+                        let mut c = v.chars();
+                        c.next()
+                            .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+                    }
                     _ => return None,
                 };
             }
@@ -441,19 +564,15 @@ impl Described {
     }
 
     fn render(&mut self, cx: &Cx, sh: &Show, answer: &Json) -> Facts {
-        let items: Vec<&Json> = match &sh.each {
-            Some(p) => match pick(answer, p) {
-                Some(Json::Arr(a)) => a.iter().collect(),
-                _ => vec![],
-            },
-            None => vec![answer],
-        };
+        let items = each(answer, &sh.each);
         let mut lines = vec![];
         let mut actions = vec![];
         let mut effects = vec![];
         self.calls.retain(|(task, _), _| task != &sh.id);
         for it in items.into_iter().filter(|it| holds(&sh.filter, it)) {
-            if let Some(l) = sh.lines.iter().find(|(c, _)| holds(c, it)) {
+            if let Some(l) = sh.lines.iter().find(|(c, _)| holds(c, it))
+                && lines.len() < sh.max
+            {
                 lines.extend(self.fill(cx, &l.1, it));
             }
             for b in sh.buttons.iter().filter(|b| holds(&b.when, it)) {
@@ -479,9 +598,34 @@ impl Described {
                 }
             }
         }
+        for b in &sh.root_buttons {
+            let label = self.fill(cx, &b.label, answer);
+            let args: Option<Vec<_>> = b
+                .args
+                .iter()
+                .map(|(k, v)| Some((k.clone(), self.fill(cx, v, answer)?)))
+                .collect();
+            let (Some(label), Some(args)) = (label, args) else {
+                continue;
+            };
+            if let Ok(call) = self.check(&b.tool, &args)
+                && !actions.contains(&label)
+            {
+                effects.push(self.effect(&call));
+                self.calls.insert((sh.id.clone(), label.clone()), call);
+                actions.push(label);
+            }
+        }
+        let route = match sh.route.as_ref().and_then(|p| pick(answer, p)) {
+            Some(Json::Arr(a)) => a
+                .iter()
+                .filter_map(|p| Some((p.at(0)?.num()?, p.at(1)?.num()?)))
+                .collect(),
+            _ => vec![],
+        };
         let title = self
             .fill(cx, &sh.title, answer)
-            .or_else(|| sh.empty.clone())
+            .or_else(|| sh.empty.iter().find_map(|e| self.fill(cx, e, answer)))
             .unwrap_or_else(|| self.app.to_string());
         let due_in = sh
             .due
@@ -501,6 +645,7 @@ impl Described {
             light: self.light,
             due_in,
             keywords: sh.keywords.clone(),
+            route,
             asked_for: false,
         }
     }
@@ -511,13 +656,7 @@ impl Described {
         if sh.model_sees.is_empty() {
             return None;
         }
-        let items: Vec<&Json> = match &sh.each {
-            Some(p) => match pick(answer, p) {
-                Some(Json::Arr(a)) => a.iter().collect(),
-                _ => vec![],
-            },
-            None => vec![answer],
-        };
+        let items = each(answer, &sh.each);
         let rows: Vec<String> = items
             .iter()
             .map(|it| {
@@ -543,7 +682,7 @@ impl Described {
              words>\"}} or {{\"none\":\"<why, in one short sentence>\"}}.\nTools:\n",
             self.app
         );
-        for t in self.tools.iter().filter(|t| t.button.is_some()) {
+        for t in self.tools.iter().filter(|t| t.wordable()) {
             let about = self
                 .fill(cx, &t.about, &Json::Null)
                 .unwrap_or(t.about.clone());
@@ -577,7 +716,7 @@ impl Described {
         let tool = s(&j, "tool").ok_or("I couldn't understand that")?;
         let t = self
             .tool(&tool)
-            .filter(|t| t.button.is_some())
+            .filter(|t| t.wordable())
             .ok_or("not something I can do")?;
         let call = self.check(&tool, &pairs(j.get("args")))?;
         let what: String = s(&j, "what")
@@ -586,12 +725,25 @@ impl Described {
             .filter(|c| !c.is_control())
             .take(40)
             .collect();
+        if t.button.is_none() {
+            // A read the person asked for: no button, it runs at once.
+            return Ok((String::new(), call));
+        }
         Ok((
             format!("{} {what}", t.button.unwrap_or("Do"))
                 .trim()
                 .to_string(),
             call,
         ))
+    }
+}
+
+/// Metres as people say them: "350 m", "1.2 km".
+pub fn distance(m: f64) -> String {
+    if m < 1000.0 {
+        format!("{} m", ((m / 10.0).round() * 10.0) as i64)
+    } else {
+        format!("{:.1} km", m / 1000.0)
     }
 }
 
@@ -641,6 +793,20 @@ pub fn scrubbed(j: &Json) -> String {
     }
 }
 
+/// The items of an answer: the array at `each` (`""` is the answer itself as an array),
+/// or the whole answer as one item.
+fn each<'a>(answer: &'a Json, path: &Option<String>) -> Vec<&'a Json> {
+    let at = match path.as_deref() {
+        None => return vec![answer],
+        Some("") => Some(answer),
+        Some(p) => pick(answer, p),
+    };
+    match at {
+        Some(Json::Arr(a)) => a.iter().collect(),
+        _ => vec![],
+    }
+}
+
 /// `a.b.0.c` inside an answer.
 pub fn pick<'a>(j: &'a Json, path: &str) -> Option<&'a Json> {
     path.split('.')
@@ -663,6 +829,10 @@ pub fn text(j: &Json) -> Option<String> {
 
 fn holds(c: &Option<Cond>, item: &Json) -> bool {
     let Some(c) = c else { return true };
+    if c.to != "0" {
+        let same = pick(item, &c.path).and_then(text).as_deref() == Some(c.to.as_str());
+        return same == (c.op == "==");
+    }
     let v = pick(item, &c.path)
         .and_then(text)
         .and_then(|t| t.parse::<f64>().ok())
@@ -742,17 +912,34 @@ impl Source for Described {
         self.light
     }
 
+    fn web(&self) -> bool {
+        !self.base.starts_with("phone://") || self.tools.iter().any(|t| t.url.is_some())
+    }
+
     fn look(&mut self, cx: &Cx) -> Result<Vec<Change>, Fail> {
         if self.sign_in.is_some() && cx.vault.get(self.app, "key").is_none() {
             return Err(self.signed_out("Not signed in yet"));
         }
         let mut out = vec![];
         for sh in self.show.clone() {
+            let args = if sh.on_ask {
+                self.asked.get(&sh.read).cloned()
+            } else {
+                sh.args
+                    .iter()
+                    .map(|(k, v)| Some((k.clone(), self.fill(cx, v, &Json::Null)?)))
+                    .collect()
+            };
+            // Nothing asked for yet, or nothing to fill it with (no place to go): not shown.
+            let Some(args) = args else {
+                out.push(Change::Gone(sh.id.clone()));
+                continue;
+            };
             let answer = self.send(
                 cx,
                 &Call {
                     tool: sh.read.clone(),
-                    args: vec![],
+                    args,
                 },
             )?;
             self.seen.retain(|(r, _)| r != &sh.id);
@@ -776,6 +963,18 @@ impl Source for Described {
                     Err(why) => return Ok(vec![Change::Show(unclear(self.app, self.light, &why))]),
                 };
                 let answer = model.ask(&prompt).map_err(Fail::Broken)?;
+                if let Ok((label, call)) = self.draft(&answer)
+                    && label.is_empty()
+                {
+                    self.asked.insert(call.tool.clone(), call.args);
+                    let mut c = self.look(cx)?;
+                    for ch in c.iter_mut() {
+                        if let Change::Show(f) = ch {
+                            f.asked_for = true;
+                        }
+                    }
+                    return Ok(c);
+                }
                 Ok(vec![Change::Show(match self.draft(&answer) {
                     Ok((label, call)) => {
                         let lines = self.shown(&call);
@@ -808,8 +1007,21 @@ impl Source for Described {
                     .get(&(task.to_string(), a.clone()))
                     .cloned()
                     .ok_or(Fail::Broken(format!("no longer offered: {a}")))?;
-                self.send(cx, &call)?;
                 let mut c = vec![];
+                match self.tool(&call.tool).and_then(|t| t.local) {
+                    Some(Local::Keep) => {
+                        self.kept = call.args.clone();
+                        // What was asked for is answered: its results step aside.
+                        let asked: Vec<String> = self.asked.drain().map(|(t, _)| t).collect();
+                        for sh in self.show.iter().filter(|s| asked.contains(&s.read)) {
+                            c.push(Change::Gone(sh.id.clone()));
+                        }
+                    }
+                    Some(Local::Forget) => self.kept.clear(),
+                    None => {
+                        self.send(cx, &call)?;
+                    }
+                }
                 if task == DRAFT {
                     self.calls.retain(|(t, _), _| t != DRAFT);
                     c.push(Change::Gone(DRAFT.into()));

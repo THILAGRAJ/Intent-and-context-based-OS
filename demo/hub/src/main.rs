@@ -73,10 +73,12 @@ fn main() -> std::io::Result<()> {
             }
         });
     }
-    if std::env::var("FABRIC_OFFLINE").is_err() {
+    // Offline, only the phone's own tools (its calendar and alarms) are live.
+    let online = std::env::var("FABRIC_OFFLINE").is_err();
+    if online {
         connect_apps(hub.clone());
-        go_live(hub.clone(), keys.join("apps"), &me);
     }
+    go_live(hub.clone(), keys.join("apps"), &me, online);
     if let Some(model) = ai::Ollama::from_env() {
         println!("AI composer: {} at {}", model.model, model.url);
         let asker = hub.clone();
@@ -175,8 +177,9 @@ fn connect_apps(hub: Arc<Hub>) {
 
 /// Run the live apps: each looks at its app at its own pace, and what the person asks of
 /// one is carried out as soon as it arrives. The hub is never locked while an app works.
-fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair) {
-    let mut runner = live::Runner::new(live::sources());
+fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
+    let sources = live::sources().into_iter().filter(|s| online || !s.web());
+    let mut runner = live::Runner::new(sources.collect());
     for d in runner.descriptions() {
         println!("live app {} ({})", d.app, d.source);
     }
@@ -185,15 +188,22 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair) {
     let vault = live::Vault::new(vault, me);
     let model = ai::Ollama::from_env();
     thread::spawn(move || {
+        let mut here: (Option<(f64, f64)>, u64) = (None, 0);
         loop {
+            let web: &dyn live::Net = if online { &live::Curl } else { &live::Offline };
             let net = live::Router {
-                web: &live::Curl,
+                web,
                 devices: &*hub,
             };
+            // Where the person is, from the phone, at most every half minute.
+            if now() >= here.1 + 30 {
+                here = (live::here(&*hub).or(here.0), now());
+            }
             let cx = live::Cx {
                 net: &net,
                 vault: &vault,
                 model: model.as_ref().map(|m| m as &dyn live::Model),
+                here: here.0,
                 now: now(),
             };
             runner.look(&cx, &*hub);

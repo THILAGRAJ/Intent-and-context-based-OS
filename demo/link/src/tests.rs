@@ -21,6 +21,7 @@ fn screen() -> Screen {
             pieces: vec!["picture".into(), "title".into(), "actions".into()],
             heat: 40,
             app: "Ride".into(),
+            route: vec![10, 900, 500, 500, 990, 20],
         },
         rest: vec![Item {
             id: "ride".into(),
