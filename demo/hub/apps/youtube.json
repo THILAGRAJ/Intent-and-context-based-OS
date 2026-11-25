@@ -36,12 +36,18 @@
       "name": "play",
       "about": "Play a video",
       "button": "Play", "method": "POST", "effect": "none",
-      "url": "phone://phone/watch.open",
-      "fixed": {"site": "youtube"},
+      "url": "phone://phone/watch.show",
+      "fixed": {"site": "youtube", "spot": "YouTube/videos"},
       "params": [
         {"name": "id", "type": "text"},
         {"name": "title", "type": "text", "show": "Video"}
       ]
+    },
+    {
+      "name": "stop",
+      "about": "Stop playing",
+      "button": "Stop", "method": "POST", "effect": "none",
+      "url": "phone://phone/watch.stop"
     }
   ],
   "show": [
@@ -58,6 +64,7 @@
       "buttons": [
         {"label": "Play {snippet.title}", "tool": "play", "args": {"id": "{id.videoId}", "title": "{snippet.title}"}}
       ],
+      "root_buttons": [{"label": "Stop", "tool": "stop", "args": {}}],
       "model_sees": ["snippet.title"]
     }
   ]

@@ -108,7 +108,7 @@ unsafe extern "C" {
     fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
 }
 
-fn log(text: &str) {
+pub(crate) fn log(text: &str) {
     let text = std::ffi::CString::new(text.replace('\0', " ")).unwrap_or_default();
     // SAFETY: both are valid NUL-terminated strings for the duration of the call.
     unsafe { __android_log_write(4, c"fabric".as_ptr(), text.as_ptr()) };
@@ -165,6 +165,15 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
     *ACTIVITY.lock().unwrap() = Some(Act(activity));
     // Android's permission prompt must start on the main thread, which this is; asked
     // once per run of the app, for what the phone's tools need (see `tools::ask`).
+    // The embedded player's views are made here, on the main thread, when the core asks.
+    let env = a.env as usize;
+    crate::player::install(Box::new(move || {
+        let g = ACTIVITY.lock().unwrap();
+        let Act(a) = g.as_ref()?;
+        // SAFETY: called on the main thread (its looper), whose JNIEnv is `env`; the
+        // activity is live while it is in ACTIVITY.
+        Some(unsafe { crate::jni::Jni::on(env as *mut c_void, (**a).clazz) })
+    }));
     ASK.call_once(|| {
         // SAFETY: on the main thread `env` is its JNIEnv and `clazz` the live activity.
         let j = unsafe { crate::jni::Jni::on(a.env, a.clazz) };
@@ -320,6 +329,17 @@ impl Display for Window {
             return;
         }
         self.targets = hits.to_vec();
+        // Where each piece is on the panel, for a player that floats over its activity.
+        let k = self.scale;
+        crate::player::places(
+            hits.iter()
+                .map(|h| {
+                    let (x0, y0) = fit.to_panel(h.x * k, h.y * k);
+                    let (x1, y1) = fit.to_panel((h.x + h.w) * k, (h.y + h.h) * k);
+                    (h.input.clone(), (x0, y0, x1 - x0, y1 - y0))
+                })
+                .collect(),
+        );
         log("targets now:");
         for h in hits {
             let k = self.scale;

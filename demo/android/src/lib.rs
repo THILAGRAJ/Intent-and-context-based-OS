@@ -26,6 +26,8 @@ mod activity;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod jni;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod player;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod tools;
 
 /// A renderer pixel (0xRRGGBB) as an RGBX_8888 window pixel (bytes R, G, B, X in memory).

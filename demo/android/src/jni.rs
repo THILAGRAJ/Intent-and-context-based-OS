@@ -382,6 +382,19 @@ impl Jni {
         r
     }
 
+    /// A reference that outlives this call (a view kept on screen); let go with
+    /// `drop_global`.
+    pub fn global(&self, o: JObject) -> Result<JObject, String> {
+        let g = f!(self.env, 21, extern "C" fn(*mut c_void, JObject) -> JObject)(self.e(), o);
+        nonnull(g, "global reference")
+    }
+
+    pub fn drop_global(&self, o: JObject) {
+        if !o.is_null() {
+            f!(self.env, 22, extern "C" fn(*mut c_void, JObject))(self.e(), o);
+        }
+    }
+
     /// Let go of a local reference early (loops would otherwise fill the local table).
     pub fn drop(&self, o: JObject) {
         if !o.is_null() {

@@ -560,6 +560,11 @@ impl Described {
             .net
             .send(&Request::form(&ex.url, &form))
             .map_err(Fail::Broken)?;
+        // The token service refusing what was typed (a revoked secret) signs the app out,
+        // so it is not asked again on every refresh.
+        if matches!(reply.status, 400 | 401 | 403) {
+            cx.vault.forget(self.app);
+        }
         let j = (reply.status == 200)
             .then(|| Json::parse(&reply.body))
             .flatten()

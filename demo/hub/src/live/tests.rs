@@ -874,7 +874,11 @@ fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
     assert_eq!(f.form, "media");
     assert_eq!(
         f.actions,
-        vec!["Play Lofi beats to study to", "Play Rain sounds, 3 hours"]
+        vec![
+            "Play Lofi beats to study to",
+            "Play Rain sounds, 3 hours",
+            "Stop"
+        ]
     );
     let search = web.sent.lock().unwrap()[1].url.clone();
     assert!(
@@ -889,8 +893,10 @@ fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
     )
     .unwrap();
     let asked = phone.0.lock().unwrap();
-    let (kind, tool, args) = asked.iter().find(|(_, t, _)| t == "watch.open").unwrap();
-    assert_eq!((kind.as_str(), tool.as_str()), ("phone", "watch.open"));
+    let (kind, tool, args) = asked.iter().find(|(_, t, _)| t == "watch.show").unwrap();
+    assert_eq!((kind.as_str(), tool.as_str()), ("phone", "watch.show"));
+    // It plays inside Fabric, over the activity it came from.
+    assert!(args.contains(&("spot".into(), "YouTube/videos".into())));
     assert!(args.contains(&("site".into(), "youtube".into())));
     assert!(args.contains(&("id".into(), "bbbbbbbbbb2".into())));
     assert!(!format!("{args:?}").contains(KEY));
@@ -1008,7 +1014,8 @@ fn a_two_part_sign_in_becomes_a_token_that_renews_itself() {
     tw.act(&cx, "live", &JobKind::Action("Watch ChessClub".into()))
         .unwrap();
     let asked = phone.0.lock().unwrap();
-    let (_, _, args) = asked.iter().find(|(_, t, _)| t == "watch.open").unwrap();
+    let (_, _, args) = asked.iter().find(|(_, t, _)| t == "watch.show").unwrap();
+    assert!(args.contains(&("spot".into(), "Twitch/live".into())));
     assert!(args.contains(&("site".into(), "twitch".into())));
     assert!(args.contains(&("id".into(), "chess_club".into())));
     let shown = format!("{args:?}{:?}", model.1.lock().unwrap());
@@ -1063,4 +1070,39 @@ fn only_the_apps_own_service_can_sign_it_out() {
     );
     assert!(matches!(r, Err(Fail::Broken(_))), "{r:?}");
     assert_eq!(v.get("YouTube", "key").as_deref(), Some(KEY));
+}
+
+#[test]
+fn a_revoked_secret_signs_the_app_out_instead_of_retrying() {
+    let web = Twitch {
+        issued: Mutex::new(0),
+        expired: Mutex::new(false),
+        sent: Mutex::new(vec![]),
+    };
+    let v = vault("twitch-revoked");
+    let cx = Cx {
+        net: &web,
+        vault: &v,
+        model: None,
+        here: None,
+        now: 100,
+    };
+    let mut tw = phone_app("twitch");
+    tw.sign_in(&cx, &format!("{CLIENT_ID} {CLIENT_SECRET}"))
+        .unwrap();
+    // The person revoked the secret at Twitch, and the token ran out.
+    v.set("Twitch", "client_secret", "revokedrevokedrevoked")
+        .unwrap();
+    *web.expired.lock().unwrap() = true;
+    let model = Scripted(
+        r#"{"tool":"search","args":{"query":"chess"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        model: Some(&model),
+        ..cx
+    };
+    let r = tw.act(&cx, "live", &JobKind::Words("chess streams".into()));
+    assert!(matches!(r, Err(Fail::SignIn(_))), "{r:?}");
+    assert_eq!(v.get("Twitch", "client_id"), None, "nothing dead is kept");
 }
