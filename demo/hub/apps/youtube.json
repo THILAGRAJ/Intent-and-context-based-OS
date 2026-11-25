@@ -1,0 +1,64 @@
+{
+  "app": "YouTube",
+  "source": "YouTube, with your own Data API key",
+  "base": "https://www.googleapis.com/youtube/v3",
+  "light": "ff5a5a",
+  "refresh": 600,
+  "importance": 3,
+  "fields": [
+    {"name": "videos", "class": "public"}
+  ],
+  "sign_in": {
+    "question": "Sign in to YouTube",
+    "help": "Make a YouTube Data API key at console.cloud.google.com, then touch here and type it",
+    "header": "X-Goog-Api-Key",
+    "value": "{key}",
+    "check": "regions",
+    "keep": {}
+  },
+  "tools": [
+    {
+      "name": "regions",
+      "about": "The regions YouTube serves (checks the key, costs 1 unit)",
+      "method": "GET", "path": "/i18nRegions", "effect": "none",
+      "fixed": {"part": "snippet"}
+    },
+    {
+      "name": "search",
+      "about": "Find videos. q is what to look for (\"lofi for studying\", \"how to tie a tie\").",
+      "method": "GET", "path": "/search", "effect": "none", "ask": true,
+      "fixed": {"part": "snippet", "type": "video", "maxResults": "4", "safeSearch": "moderate", "videoEmbeddable": "true"},
+      "params": [
+        {"name": "q", "type": "text"}
+      ]
+    },
+    {
+      "name": "play",
+      "about": "Play a video",
+      "button": "Play", "method": "POST", "effect": "none",
+      "url": "phone://phone/watch.open",
+      "fixed": {"site": "youtube"},
+      "params": [
+        {"name": "id", "type": "text"},
+        {"name": "title", "type": "text", "show": "Video"}
+      ]
+    }
+  ],
+  "show": [
+    {
+      "id": "videos",
+      "read": "search",
+      "on_ask": true,
+      "title": "{items.0.snippet.title}",
+      "form": "media",
+      "keywords": ["youtube", "video", "watch", "play"],
+      "each": "items",
+      "max": 4,
+      "lines": [{"text": "{snippet.title} · {snippet.channelTitle}"}],
+      "buttons": [
+        {"label": "Play {snippet.title}", "tool": "play", "args": {"id": "{id.videoId}", "title": "{snippet.title}"}}
+      ],
+      "model_sees": ["snippet.title"]
+    }
+  ]
+}

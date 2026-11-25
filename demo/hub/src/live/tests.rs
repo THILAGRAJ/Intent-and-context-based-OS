@@ -809,3 +809,95 @@ fn an_app_that_could_not_be_reached_is_tried_again_soon() {
     at(100 + 2 * RETRY_SECS, &phone);
     assert_eq!(phone.0.lock().unwrap().len(), 1);
 }
+
+const VIDEOS: &str = r#"{"items":[
+ {"id":{"kind":"youtube#video","videoId":"aaaaaaaaaa1"},"snippet":{"title":"Lofi beats to study to","channelTitle":"Lofi Girl","description":"long text"}},
+ {"id":{"kind":"youtube#video","videoId":"bbbbbbbbbb2"},"snippet":{"title":"Rain sounds, 3 hours","channelTitle":"Calm"}}]}"#;
+
+#[test]
+fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
+    let web = Recorded {
+        answers: vec![
+            ("/i18nRegions", 200, r#"{"items":[]}"#.into()),
+            ("/search", 200, VIDEOS.into()),
+        ],
+        sent: Mutex::new(vec![]),
+    };
+    let phone = Phone(Mutex::new(vec![]));
+    let n = Router {
+        web: &web,
+        devices: &phone,
+    };
+    let v = vault("youtube");
+    let model = Scripted(
+        r#"{"tool":"search","args":{"q":"lofi"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: Some(&model),
+        here: None,
+        now: 100,
+    };
+    let mut yt = phone_app("youtube");
+    // Not signed in: the only thing shown is the question, answered on the phone.
+    assert!(matches!(yt.look(&cx), Err(Fail::SignIn(_))));
+    yt.sign_in(&cx, KEY).unwrap();
+    let check = web.sent.lock().unwrap()[0].clone();
+    assert!(
+        check.url.ends_with("/i18nRegions?part=snippet"),
+        "{}",
+        check.url
+    );
+    assert!(
+        check
+            .headers
+            .contains(&("X-Goog-Api-Key".into(), KEY.into()))
+    );
+    assert_eq!(v.get("YouTube", "key").as_deref(), Some(KEY));
+    // Nothing is fetched until the person asks: searches cost the key's daily units.
+    assert!(
+        yt.look(&cx)
+            .unwrap()
+            .iter()
+            .all(|c| matches!(c, Change::Gone(_)))
+    );
+    assert_eq!(web.sent.lock().unwrap().len(), 1);
+    let c = yt
+        .act(&cx, "videos", &JobKind::Words("put on some lofi".into()))
+        .unwrap();
+    let Some(Change::Show(f)) = c.iter().find(|c| matches!(c, Change::Show(_))) else {
+        panic!("{c:?}")
+    };
+    assert_eq!(f.title, "Lofi beats to study to");
+    assert_eq!(f.form, "media");
+    assert_eq!(
+        f.actions,
+        vec!["Play Lofi beats to study to", "Play Rain sounds, 3 hours"]
+    );
+    let search = web.sent.lock().unwrap()[1].url.clone();
+    assert!(
+        search.contains("q=lofi") && search.contains("videoEmbeddable=true"),
+        "{search}"
+    );
+    // Play goes to the phone with the video's id, and never with the key.
+    yt.act(
+        &cx,
+        "videos",
+        &JobKind::Action("Play Rain sounds, 3 hours".into()),
+    )
+    .unwrap();
+    let asked = phone.0.lock().unwrap();
+    let (kind, tool, args) = asked.iter().find(|(_, t, _)| t == "watch.open").unwrap();
+    assert_eq!((kind.as_str(), tool.as_str()), ("phone", "watch.open"));
+    assert!(args.contains(&("site".into(), "youtube".into())));
+    assert!(args.contains(&("id".into(), "bbbbbbbbbb2".into())));
+    assert!(!format!("{args:?}").contains(KEY));
+    // The model saw the titles it might pick from, not descriptions or the key.
+    let prompts = model.1.lock().unwrap().concat();
+    assert!(
+        !prompts.contains(KEY) && !prompts.contains("long text"),
+        "{prompts}"
+    );
+}
