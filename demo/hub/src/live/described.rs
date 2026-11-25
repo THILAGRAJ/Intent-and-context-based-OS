@@ -129,9 +129,22 @@ pub struct Show {
 pub struct SignIn {
     question: String,
     help: String,
-    header: String,
-    value: String,
+    /// What the person types, in order, split at spaces (`["key"]` by default).
+    parts: Vec<String>,
+    /// Headers sent with each call, filled from what the vault keeps (`{key}`, `{token}`).
+    headers: Vec<(String, String)>,
+    /// A service that turns what was typed into a working token (OAuth client credentials).
+    exchange: Option<Exchange>,
     check: String,
+    keep: Vec<(String, String)>,
+}
+
+/// Turn typed credentials into a token: a form POSTed to `url` (https), filled from the
+/// typed parts; `keep` names what to keep from its answer (kept as secrets).
+#[derive(Clone, Debug)]
+pub struct Exchange {
+    url: String,
+    form: Vec<(String, String)>,
     keep: Vec<(String, String)>,
 }
 
@@ -327,14 +340,41 @@ impl Described {
                 max: v.get("max").and_then(Json::num).map_or(4, |n| n as usize),
             })
             .collect();
-        let sign_in = j.get("sign_in").map(|v| SignIn {
-            question: s(v, "question").unwrap_or_else(|| format!("Sign in to {app}")),
-            help: s(v, "help").unwrap_or_default(),
-            header: s(v, "header").unwrap_or_else(|| "Authorization".into()),
-            value: s(v, "value").unwrap_or_else(|| "Bearer {key}".into()),
-            check: s(v, "check").unwrap_or_default(),
-            keep: pairs(v.get("keep")),
-        });
+        let sign_in = match j.get("sign_in") {
+            None => None,
+            Some(v) => {
+                let mut parts: Vec<String> = arr(v, "parts").iter().filter_map(text).collect();
+                if parts.is_empty() {
+                    parts.push("key".into());
+                }
+                let mut headers = pairs(v.get("headers"));
+                if headers.is_empty() {
+                    headers.push((
+                        s(v, "header").unwrap_or_else(|| "Authorization".into()),
+                        s(v, "value").unwrap_or_else(|| "Bearer {key}".into()),
+                    ));
+                }
+                let exchange = match v.get("exchange") {
+                    None => None,
+                    Some(e) => Some(Exchange {
+                        url: s(e, "url")
+                            .filter(|u| u.starts_with("https://"))
+                            .ok_or("the sign-in exchange must be https")?,
+                        form: pairs(e.get("form")),
+                        keep: pairs(e.get("keep")),
+                    }),
+                };
+                Some(SignIn {
+                    question: s(v, "question").unwrap_or_else(|| format!("Sign in to {app}")),
+                    help: s(v, "help").unwrap_or_default(),
+                    parts,
+                    headers,
+                    exchange,
+                    check: s(v, "check").unwrap_or_default(),
+                    keep: pairs(v.get("keep")),
+                })
+            }
+        };
         let fields = arr(&j, "fields")
             .iter()
             .filter_map(|f| {
@@ -454,19 +494,32 @@ impl Described {
     }
 
     fn send(&self, cx: &Cx, c: &Call) -> Result<Json, Fail> {
-        let key = match &self.sign_in {
-            Some(_) => Some(
+        let mut creds = self.creds(cx)?;
+        let req = self.request(cx, c, &creds)?;
+        // Only the app's own service can say its sign-in no longer works.
+        let own = super::host(&req.url) == super::host(&self.base);
+        let mut reply = cx.net.send(&req).map_err(Fail::Broken)?;
+        // An exchanged token runs out: get a new one with what was typed, once.
+        if own
+            && matches!(reply.status, 401 | 403)
+            && let Some(ex) = self.sign_in.as_ref().and_then(|s| s.exchange.as_ref())
+        {
+            let fresh = self.exchange(cx, ex, &creds)?;
+            for (k, v) in &fresh {
                 cx.vault
-                    .get(self.app, "key")
-                    .ok_or_else(|| self.signed_out("Not signed in yet"))?,
-            ),
-            None => None,
-        };
-        let r = self.request(cx, c, key.as_deref())?;
-        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
+                    .set(self.app, k, v)
+                    .map_err(|e| Fail::Broken(format!("could not keep the sign-in: {e}")))?;
+            }
+            creds.retain(|(k, _)| !fresh.iter().any(|(f, _)| f == k));
+            creds.extend(fresh);
+            reply = cx
+                .net
+                .send(&self.request(cx, c, &creds)?)
+                .map_err(Fail::Broken)?;
+        }
         match reply.status {
             200..=299 => Json::parse(&reply.body).ok_or(Fail::Broken("unreadable answer".into())),
-            401 | 403 => {
+            401 | 403 if own => {
                 cx.vault.forget(self.app);
                 Err(self.signed_out("The app no longer accepts the sign-in"))
             }
@@ -475,9 +528,56 @@ impl Described {
         }
     }
 
-    /// The request for a checked call. The sign-in `key` goes only to the app's own host:
-    /// a call to the phone or to another service (a player, a router) never carries it.
-    fn request(&self, cx: &Cx, c: &Call, key: Option<&str>) -> Result<Request, Fail> {
+    /// What the vault keeps for this app, if it is signed in (every header can be filled).
+    fn creds(&self, cx: &Cx) -> Result<Vec<(String, String)>, Fail> {
+        let Some(si) = &self.sign_in else {
+            return Ok(vec![]);
+        };
+        let all = cx.vault.all(self.app);
+        let filled = si
+            .headers
+            .iter()
+            .all(|(_, tpl)| slots(tpl).iter().all(|n| all.iter().any(|(k, _)| k == n)));
+        match filled && !all.is_empty() {
+            true => Ok(all),
+            false => Err(self.signed_out("Not signed in yet")),
+        }
+    }
+
+    /// Ask the app's token service for a token; what its answer names in `keep`.
+    fn exchange(
+        &self,
+        cx: &Cx,
+        ex: &Exchange,
+        creds: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, Fail> {
+        let form: Vec<(String, String)> = ex
+            .form
+            .iter()
+            .map(|(k, tpl)| (k.clone(), fill_from(tpl, creds)))
+            .collect();
+        let reply = cx
+            .net
+            .send(&Request::form(&ex.url, &form))
+            .map_err(Fail::Broken)?;
+        let j = (reply.status == 200)
+            .then(|| Json::parse(&reply.body))
+            .flatten()
+            .ok_or_else(|| self.signed_out("The app didn't accept those"))?;
+        ex.keep
+            .iter()
+            .map(|(name, path)| {
+                let v = pick(&j, path)
+                    .and_then(text)
+                    .ok_or(Fail::Broken(format!("no {path}")))?;
+                Ok((name.clone(), v))
+            })
+            .collect()
+    }
+
+    /// The request for a checked call. Sign-in headers go only to the app's own host: a
+    /// call to the phone or to another service (a player, a router) never carries them.
+    fn request(&self, cx: &Cx, c: &Call, creds: &[(String, String)]) -> Result<Request, Fail> {
         let t = self.tool(&c.tool).ok_or(Fail::Broken("no tool".into()))?;
         let mut all = t.fixed.clone();
         all.extend(c.args.iter().cloned());
@@ -519,8 +619,10 @@ impl Described {
             }
         }
         let own = super::host(&url) == super::host(&self.base) && url.starts_with("https://");
-        if let (Some(si), Some(key), true) = (&self.sign_in, key, own) {
-            r = r.header(&si.header, &si.value.replace("{key}", key));
+        if let (Some(si), true) = (&self.sign_in, own && !creds.is_empty()) {
+            for (h, tpl) in &si.headers {
+                r = r.header(h, &fill_from(tpl, creds));
+            }
         }
         Ok(r)
     }
@@ -754,6 +856,27 @@ impl Described {
     }
 }
 
+/// The `{name}` slots of a template.
+fn slots(tpl: &str) -> Vec<String> {
+    tpl.split('{')
+        .skip(1)
+        .filter_map(|r| r.split_once('}').map(|(n, _)| n.to_string()))
+        .collect()
+}
+
+/// A template filled from named values; a slot with no value is left empty.
+fn fill_from(tpl: &str, values: &[(String, String)]) -> String {
+    let mut out = tpl.to_string();
+    for n in slots(tpl) {
+        let v = values
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map_or("", |(_, v)| v.as_str());
+        out = out.replace(&format!("{{{n}}}"), v);
+    }
+    out
+}
+
 /// Metres as people say them: "350 m", "1.2 km".
 pub fn distance(m: f64) -> String {
     if m < 1000.0 {
@@ -933,9 +1056,7 @@ impl Source for Described {
     }
 
     fn look(&mut self, cx: &Cx) -> Result<Vec<Change>, Fail> {
-        if self.sign_in.is_some() && cx.vault.get(self.app, "key").is_none() {
-            return Err(self.signed_out("Not signed in yet"));
-        }
+        self.creds(cx)?;
         let mut out = vec![];
         for sh in self.show.clone() {
             let args = if sh.on_ask {
@@ -1053,18 +1174,33 @@ impl Source for Described {
         let Some(si) = self.sign_in.clone() else {
             return Ok(());
         };
-        let key: String = answer.chars().filter(|c| !c.is_whitespace()).collect();
-        if key.len() < 8 || key.len() > 512 || !key.chars().all(|c| c.is_ascii_graphic()) {
-            return Err(self.signed_out("That doesn't look like a key"));
+        // One part: the whole answer without spaces. Several: one per space-separated word.
+        let typed: Vec<String> = match si.parts.len() {
+            1 => vec![answer.chars().filter(|c| !c.is_whitespace()).collect()],
+            _ => answer.split_whitespace().map(String::from).collect(),
+        };
+        let good =
+            |k: &String| k.len() >= 8 && k.len() <= 512 && k.chars().all(|c| c.is_ascii_graphic());
+        if typed.len() != si.parts.len() || !typed.iter().all(good) {
+            let what = match si.parts.len() {
+                1 => "That doesn't look like a key".to_string(),
+                n => format!("Type the {n} parts with a space between"),
+            };
+            return Err(self.signed_out(&what));
+        }
+        let mut creds: Vec<(String, String)> = si.parts.iter().cloned().zip(typed).collect();
+        if let Some(ex) = &si.exchange {
+            let got = self.exchange(cx, ex, &creds)?;
+            creds.extend(got);
         }
         let check = self.check(&si.check, &[]).map_err(Fail::Broken)?;
-        let r = self.request(cx, &check, Some(&key))?;
+        let r = self.request(cx, &check, &creds)?;
         let reply = cx.net.send(&r).map_err(Fail::Broken)?;
         let j = (reply.status == 200)
             .then(|| Json::parse(&reply.body))
             .flatten()
             .ok_or_else(|| self.signed_out("The app didn't accept that key"))?;
-        let mut keep = vec![("key".to_string(), key)];
+        let mut keep = creds;
         for (name, path) in &si.keep {
             let v = pick(&j, path)
                 .and_then(text)
