@@ -65,6 +65,11 @@ fn main() -> std::io::Result<()> {
         })?;
         let player = hub.clone();
         thread::spawn(move || {
+            // The scene starts when someone is there to see it: its times (a deal ending in
+            // 70 s) count from the first device joining, however long pairing took.
+            while !player.watched() {
+                thread::sleep(Duration::from_millis(200));
+            }
             let start = std::time::Instant::now();
             for e in events {
                 let at = start + Duration::from_secs(e.at);

@@ -241,6 +241,11 @@ impl Hub {
 
     /// Make apps live: their descriptions join the catalog (only if valid) and jobs for
     /// them go to `jobs`.
+    /// Whether any device is linked.
+    pub fn watched(&self) -> bool {
+        !self.inner.lock().unwrap().devices.is_empty()
+    }
+
     pub fn go_live(
         &self,
         descriptions: Vec<crate::apps::describe::Description>,
