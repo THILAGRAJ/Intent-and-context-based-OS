@@ -156,7 +156,7 @@ Facts about company programmes are as of November 2026 and change often, so each
 |---|---|---|---|---|
 | Health and fitness | Google Fit, Health Connect, Samsung Health, Fitbit, Strava, HealthifyMe, Cult.fit, noise and boAt watch apps | Phone (Health Connect gathers steps, sleep, heart rate from many apps with one permission; it runs on Android 12 as an app); Strava Sign-in | Steps toward the day's goal, a run in progress, sleep last night | Health data never reaches a model (ADR 0006); Strava limits its free service |
 | Medicine and doctors | Apollo 24/7, PharmEasy, Tata 1mg, Practo, ABHA (India's health ID), Aarogya Setu | Phone; ABHA Partner | Medicine delivery status, appointment time, a pill reminder | ABHA records need a registered health organisation; Health class always |
-| Smart home | Google Home, Alexa, Mi Home, Tuya and Smart Life (Wipro, Syska, Havells), Philips Hue, Matter devices, Home Assistant | Sign-in (Google Home APIs, Tuya cloud, Hue, Home Assistant are all open to developers); Matter on the local network | Lights dimming with the evening scene, who's at the door, AC on before you get home | Door locks count as Money in Fabric's rules (always ask first); each brand's cloud differs |
+| Smart home | Google Home, Alexa, Mi Home, Tuya and Smart Life (Wipro, Syska, Havells), Philips Hue, Matter devices, Home Assistant | Sign-in (Google Home APIs, Tuya cloud, Hue, Home Assistant are all open to developers); Matter on the local network | Lights dimming with the evening scene, who's at the door, AC on before you get home | Door locks always ask first, like Money (the `unlock` capability is already Money in `apps/describe.rs`); each brand's cloud differs |
 | Security cameras and doorbells | Mi, Qubo, TP-Link Tapo, Ring | Phone (motion alerts); some Sign-in | Who is at the door, with the camera picture brought forward | Live video mostly locked to the brand's app |
 | Weather and air | Open-Meteo, IMD, AQI apps | Open (Open-Meteo already in; air quality from Open-Meteo too) | Rain in 20 minutes, carry an umbrella, the air outside today | None that matter |
 | News | Google News, Inshorts, Dailyhunt, The Hindu, Times of India, BBC | Open (most papers publish RSS feeds); Phone | Two lines that matter today, read on the TV later | Full articles stay with the publisher |
@@ -170,7 +170,7 @@ Facts about company programmes are as of November 2026 and change often, so each
 |---|---|---|---|---|
 | Documents | DigiLocker, mAadhaar, mParivahan (licence and car papers) | Partner (DigiLocker API for registered organisations); Hand-off | Show the licence when a policeman asks, renewal due | Personal access only inside the official apps |
 | Services | UMANG, state e-district apps, Passport Seva, EPFO, Income Tax | Phone (SMS and email updates); Hand-off | PF credited, passport application status, tax refund issued | No personal APIs |
-| Alerts | NDMA SACHET disaster alerts, cell broadcast alerts | Phone (emergency alerts arrive as broadcasts) | Flood or cyclone warnings, always brought to the front | Must never be hidden or reworded (a `must_show` field) |
+| Alerts | NDMA SACHET disaster alerts, cell broadcast alerts | Phone (other apps can't receive cell-broadcast alerts directly; Fabric sees the system alerts app's notification through notification access) | Flood or cyclone warnings, always brought to the front | Must never be hidden or reworded (a `must_show` field) |
 
 ### What the whole survey says
 
