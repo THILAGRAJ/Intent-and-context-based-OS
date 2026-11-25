@@ -4,8 +4,7 @@
 # one-time code, and wait until the hub says the phone joined. Then watches the reel (the
 # shoe in it joins the video's scene), buys the shoe from there, asks for the standup
 # update, and watches the scene rearrange itself as the feed arrives, the ride nears the
-# drop-off and then ends. Saves a screenshot to
-# target/emulator/phone.png and a 150-second screen recording to target/emulator/phone.mp4.
+# drop-off and then ends. Saves a screenshot to target/emulator/phone.png.
 # Needs adb, and the app: FABRIC_APK, or target/android/fabric.apk (demo/android/build-apk.sh).
 # FABRIC_TEST_KEEP=1 keeps the hub running afterwards, to try the app by hand.
 set -eu
@@ -28,10 +27,6 @@ adb shell am start -W -n dev.fabric.phone/android.app.NativeActivity
 sleep 5 # the pairing prompt
 # Pair the way a person does: the hub shows a one-time code, which is typed on the phone
 # after the hub's address (the emulator cannot see the hub's discovery broadcast).
-# Record the screen from here on: typing the code, pairing, then the live screens.
-adb shell screenrecord --time-limit 150 /sdcard/fabric-phone.mp4 &
-rec=$!
-sleep 1
 pair() {
     code=$("$bin/fabric-keys" invite "$work/keys" phone | awk '{print $NF}')
     adb shell input text "${FABRIC_TEST_HUB:-10.0.2.2}%s$code"
@@ -146,10 +141,7 @@ if adb shell ls "$files/keys" >/dev/null 2>&1; then
     echo "keys were left in the shared folder"
     exit 1
 fi
-wait "$rec" || true # the recording stops by itself after 150 seconds
-adb pull /sdcard/fabric-phone.mp4 "$work/phone.mp4"
-adb shell rm /sdcard/fabric-phone.mp4
-echo "ok: screenshot in $work/phone.png, recording in $work/phone.mp4"
+echo "ok: screenshot in $work/phone.png"
 if [ "${FABRIC_TEST_KEEP:-}" = 1 ]; then
     echo "The hub keeps running: try the app now. Press Ctrl+C here to stop."
     wait "$hub"

@@ -6,7 +6,9 @@ Fabric runs on your Nokia 5.4 as an ordinary Android app. Android stays on the p
 
 Download link (always the latest version): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk
 
-Every time the code changes, GitHub builds the app, runs it in an Android 11 emulator, and checks that it connects to a Fabric hub. A copy is published only if that check passes. The release page also has `phone.png`, a picture of the app taken in the emulator during that check, and `phone.mp4`, a 150-second video of the same run (typing the pairing code, then Fabric's live screen rearranging itself as the morning moves on): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app
+Every time the code changes, GitHub builds the app, runs it in an Android 11 emulator, and checks that it connects to a Fabric hub. A copy is published only if that check passes. The release page also has `phone.png`, a picture of the app taken in the emulator during that check: https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app
+
+Milestones are kept as their own releases and never replaced. Stage 1 (the shape engine): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/stage-1/fabric.apk
 
 The app shows Fabric's screens only when it is connected to a hub, which is the computer that runs Fabric's brain. Until it is paired with a hub, it asks you to type a pairing code.
 

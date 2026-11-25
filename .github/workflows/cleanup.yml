@@ -1,0 +1,46 @@
+name: cleanup
+# Keeps GitHub tidy, run by hand from the Actions tab:
+# - deletes every stored build artifact (test APKs, screenshots, logs);
+# - deletes every branch except master that has no open pull request. A branch holding
+#   commits that master does not have is first saved as the tag archive/<branch>, so no
+#   code history is lost;
+# - deletes every release except the latest phone app (phone-app) and milestones (stage-*).
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+  pull-requests: read
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Build artifacts
+        run: |
+          for id in $(gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" && echo "deleted artifact $id"
+          done
+      - name: Branches
+        run: |
+          open=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq '.[].head.ref')
+          for b in $(gh api --paginate "repos/$REPO/branches?per_page=100" --jq '.[].name'); do
+            [ "$b" = master ] && continue
+            if printf '%s\n' "$open" | grep -qxF "$b"; then echo "kept $b (open pull request)"; continue; fi
+            ahead=$(gh api "repos/$REPO/compare/master...$b" --jq '.ahead_by')
+            if [ "$ahead" -gt 0 ]; then
+              sha=$(gh api "repos/$REPO/branches/$b" --jq '.commit.sha')
+              gh api "repos/$REPO/git/refs/tags/archive/$b" >/dev/null 2>&1 ||
+                gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/archive/$b" -f sha="$sha" >/dev/null
+              echo "saved $b ($ahead commits not on master) as tag archive/$b"
+            fi
+            gh api -X DELETE "repos/$REPO/git/refs/heads/$b" && echo "deleted branch $b"
+          done
+      - name: Releases
+        run: |
+          gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' | while read -r t; do
+            case "$t" in phone-app|stage-*) echo "kept release $t"; continue ;; esac
+            gh release delete "$t" --repo "$REPO" --yes --cleanup-tag && echo "deleted release $t"
+          done

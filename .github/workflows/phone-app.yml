@@ -2,19 +2,34 @@ name: phone-app
 # Builds the Fabric Android app from master and publishes it as the "phone-app" release, so
 # it can be downloaded straight onto the phone:
 # https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/phone-app/fabric.apk
+#
+# Run by hand with a milestone tag (e.g. stage-1), it builds that commit instead and keeps it
+# as its own release, which later builds never replace.
 on:
   push:
     branches: [master]
     paths: ["demo/**", ".github/workflows/phone-app.yml"]
   workflow_dispatch:
+    inputs:
+      milestone:
+        description: "Milestone release tag to create (e.g. stage-1); empty = refresh phone-app"
+        default: ""
+      title:
+        description: "Milestone title (e.g. Stage 1)"
+        default: ""
+      ref:
+        description: "Commit or branch to build for the milestone"
+        default: master
 permissions:
   contents: write
-concurrency: phone-app
+concurrency: phone-app-${{ inputs.milestone || 'latest' }}
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.milestone && inputs.ref || github.sha }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97.0"
@@ -51,8 +66,18 @@ jobs:
           script: demo/android/emulator-test.sh
       - env:
           GH_TOKEN: ${{ github.token }}
+          MILESTONE: ${{ inputs.milestone }}
+          TITLE: ${{ inputs.title }}
         run: |
-          gh release delete phone-app --yes --cleanup-tag || true
-          gh release create phone-app target/android/fabric.apk target/emulator/phone.png target/emulator/phone.mp4 --prerelease \
-            --target "$GITHUB_SHA" --title "Fabric phone app" \
-            --notes "Fabric for Android phones (built from ${GITHUB_SHA::7}). Install fabric.apk on the phone; see docs/try-the-phone-app.md. phone.png is this build running in an Android 11 emulator, linked to a hub; phone.mp4 is a 150-second recording of the same run, from typing the pairing code onward."
+          sha=$(git rev-parse HEAD)
+          if [ -n "$MILESTONE" ]; then
+            # A milestone is created once and never replaced.
+            gh release create "$MILESTONE" target/android/fabric.apk target/emulator/phone.png \
+              --target "$sha" --title "${TITLE:-$MILESTONE}" \
+              --notes "Fabric milestone ${TITLE:-$MILESTONE}, built from ${sha::7}. Install fabric.apk on the phone; see docs/try-the-phone-app.md. phone.png is this build running in an Android 11 emulator, linked to a hub."
+          else
+            gh release delete phone-app --yes --cleanup-tag || true
+            gh release create phone-app target/android/fabric.apk target/emulator/phone.png --prerelease \
+              --target "$sha" --title "Fabric phone app" \
+              --notes "Fabric for Android phones, latest build (from ${sha::7}). Install fabric.apk on the phone; see docs/try-the-phone-app.md. phone.png is this build running in an Android 11 emulator, linked to a hub."
+          fi
