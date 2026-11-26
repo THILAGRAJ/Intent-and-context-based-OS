@@ -3,7 +3,8 @@
 {
   "name": "Try Fabric's phone",
   "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
-  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  // The smallest machine: free hours last twice as long, and the browser screen needs no more.
+  "hostRequirements": { "cpus": 2, "memory": "4gb" },
   "features": {
     // A desktop shown in the browser (noVNC), where the Android emulator's window appears.
     "ghcr.io/devcontainers/features/desktop-lite:1": { "password": "noPassword", "webPort": "6080" }
