@@ -18,6 +18,8 @@
 //! attached to a request only as it is sent, after every decision about it is made.
 
 pub mod described;
+pub mod mcp;
+pub mod td;
 
 use crate::apps::describe::Description;
 use crate::replay::intern;
@@ -67,10 +69,12 @@ impl Request {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The MCP session the server opened (its `Mcp-Session-Id` header), if any.
+    pub session: Option<String>,
 }
 
 /// The way out to the internet. Real requests in the hub; recorded answers in tests.
@@ -84,14 +88,20 @@ pub trait Devices: Sync {
 }
 
 /// The way out for every app: `https://` goes to the internet, `phone://phone/<tool>` to
-/// the linked phone's own tools, with the same arguments a web request would carry.
+/// the linked phone's own tools, with the same arguments a web request would carry, and
+/// `td://` to TDLib on the hub.
 pub struct Router<'a> {
     pub web: &'a dyn Net,
     pub devices: &'a dyn Devices,
+    /// TDLib on the hub (`td://telegram/<function>`).
+    pub td: &'a dyn Net,
 }
 
 impl Net for Router<'_> {
     fn send(&self, r: &Request) -> Result<Reply, String> {
+        if r.url.starts_with("td://") {
+            return self.td.send(r);
+        }
         let Some(rest) = r.url.strip_prefix("phone://") else {
             return self.web.send(r);
         };
@@ -190,7 +200,7 @@ pub fn curl_config(r: &Request) -> Result<String, String> {
     }
     let mut c = String::from(
         "silent\nshow-error\nlocation\nproto = \"=https\"\nproto-redir = \"=https\"\n\
-         max-time = 15\nmax-filesize = 4000000\nwrite-out = \"\\n%{http_code}\"\n",
+         max-time = 15\nmax-filesize = 4000000\nwrite-out = \"\\n%header{mcp-session-id}\\n%{http_code}\"\n",
     );
     c += &format!("request = {}\nurl = {}\n", quoted(r.method), quoted(&r.url));
     for (k, v) in &r.headers {
@@ -224,11 +234,20 @@ impl Net for Curl {
             .map_err(|e| format!("curl: {e}"))?;
         let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
         let text = String::from_utf8(out.stdout).map_err(|_| "not UTF-8")?;
-        let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+        // The body, then the MCP session header (empty if none; curl older than 7.84
+        // prints the variable itself), then the status (see `curl_config`'s write-out).
+        let (rest, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+        let (body, session) = rest.rsplit_once('\n').unwrap_or(("", rest));
+        let session = session.trim();
         match code.trim().parse::<u16>() {
             Ok(status) if status > 0 => Ok(Reply {
                 status,
                 body: body.to_string(),
+                session: (!session.is_empty()
+                    && !session.starts_with('%')
+                    && session.len() <= 128
+                    && session.chars().all(|c| c.is_ascii_graphic()))
+                .then(|| session.to_string()),
             }),
             _ => Err(format!("{}: no answer", host(&r.url))),
         }
@@ -631,13 +650,14 @@ impl Runner {
 }
 
 /// The apps described as data (`demo/hub/apps`), built into the hub.
-pub const FILES: [(&str, &str); 6] = [
+pub const FILES: [(&str, &str); 7] = [
     ("splitwise", include_str!("../../apps/splitwise.json")),
     ("calendar", include_str!("../../apps/calendar.json")),
     ("alarms", include_str!("../../apps/alarms.json")),
     ("maps", include_str!("../../apps/maps.json")),
     ("youtube", include_str!("../../apps/youtube.json")),
     ("twitch", include_str!("../../apps/twitch.json")),
+    ("telegram", include_str!("../../apps/telegram.json")),
 ];
 
 /// The internet, when the hub runs without it (`FABRIC_OFFLINE`): every request fails.

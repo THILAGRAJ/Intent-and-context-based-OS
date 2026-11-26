@@ -120,6 +120,9 @@ pub struct Show {
     due: Option<String>,
     /// Titles tried in order when the title cannot be filled (nothing to show).
     empty: Vec<String>,
+    /// Each item is an id to read in full with this read (`{item}` in its arguments): a
+    /// list of chats gives only their ids.
+    expand: Option<(String, Vec<(String, String)>)>,
     /// The only parts of each item the model may see (ADR 0006: Finance not by default,
     /// Personal minimised). Empty: the model sees nothing of this read.
     model_sees: Vec<String>,
@@ -137,6 +140,23 @@ pub struct SignIn {
     exchange: Option<Exchange>,
     check: String,
     keep: Vec<(String, String)>,
+    /// A sign-in that is a conversation (TDLib): the call that says where it stands, the
+    /// answer that means signed in, and what each other answer needs.
+    state: String,
+    ready: String,
+    steps: Vec<Step>,
+}
+
+/// One point of a conversational sign-in: in `state`, send `send` (filled from what was
+/// typed at the start, and `{answer}`: what the person types to `question`, never kept).
+/// A step without a question is the hub's own to take.
+#[derive(Clone, Debug)]
+pub struct Step {
+    state: String,
+    question: Option<String>,
+    help: String,
+    function: String,
+    send: Vec<(String, String)>,
 }
 
 /// Turn typed credentials into a token: a form POSTed to `url` (https), filled from the
@@ -176,6 +196,16 @@ pub struct Described {
     kept: Vec<(String, String)>,
     /// The arguments of each read the person asked for in words.
     asked: HashMap<String, Vec<(String, String)>>,
+    /// The app's official MCP server, if it has one (on the app's own host); its tools
+    /// join the file's once it is reached (see `mcp`).
+    mcp: Option<String>,
+    /// The server's tools that may run when asked; every other one asks first.
+    mcp_reads: Vec<String>,
+    /// The file's own words for the server's tools, over the server's.
+    mcp_about: Vec<(String, String)>,
+    mcp_ready: std::sync::atomic::AtomicBool,
+    mcp_session: std::sync::Mutex<Option<String>>,
+    rpc: std::sync::atomic::AtomicU64,
 }
 
 fn s(j: &Json, k: &str) -> Option<String> {
@@ -258,8 +288,15 @@ impl Described {
         let j = Json::parse(file).ok_or("not JSON")?;
         let app = intern(&s(&j, "app").ok_or("no app")?);
         let base = s(&j, "base").ok_or("no base")?;
-        if !base.starts_with("https://") && !base.starts_with("phone://") {
-            return Err("base must be https, or the phone's own tools".into());
+        let mcp = s(&j, "mcp");
+        if let Some(m) = &mcp
+            && (!m.starts_with("https://") || super::host(m) != super::host(&base))
+        {
+            return Err("an MCP server must be https, on the app's own host".into());
+        }
+        let td = base.starts_with("td://");
+        if !base.starts_with("https://") && !base.starts_with("phone://") && !td {
+            return Err("base must be https, the phone's own tools, or TDLib".into());
         }
         let mut tools = vec![];
         for t in arr(&j, "tools") {
@@ -267,6 +304,8 @@ impl Described {
             let method = match s(t, "method").as_deref() {
                 Some("GET") => "GET",
                 Some("POST") => "POST",
+                // A TDLib function (`path` names it), only in a TDLib app.
+                Some("TD") if td => "TD",
                 _ => return Err(format!("{name}: method must be GET or POST")),
             };
             let mut params = vec![];
@@ -305,7 +344,9 @@ impl Described {
                     Some("forget") => Some(Local::Forget),
                     _ => None,
                 },
-                ask: t.get("ask") == Some(&Json::Bool(true)) && method == "GET",
+                ask: t.get("ask") == Some(&Json::Bool(true))
+                    && (method == "GET"
+                        || (method == "TD" && s(t, "effect").as_deref() == Some("none"))),
                 defaults: pairs(t.get("defaults")),
                 params,
                 name,
@@ -337,6 +378,9 @@ impl Described {
                 on_ask: v.get("on_ask") == Some(&Json::Bool(true)),
                 root_buttons: buttons(v.get("root_buttons")),
                 route: s(v, "route"),
+                expand: v
+                    .get("expand")
+                    .and_then(|e| Some((s(e, "read")?, pairs(e.get("args"))))),
                 max: v.get("max").and_then(Json::num).map_or(4, |n| n as usize),
             })
             .collect();
@@ -372,6 +416,24 @@ impl Described {
                     exchange,
                     check: s(v, "check").unwrap_or_default(),
                     keep: pairs(v.get("keep")),
+                    state: s(v, "state").unwrap_or_default(),
+                    ready: s(v, "ready").unwrap_or_default(),
+                    steps: arr(v, "steps")
+                        .iter()
+                        .map(|st| {
+                            let mut send = pairs(st.get("send"));
+                            let at = send.iter().position(|(k, _)| k == "@type");
+                            let function =
+                                at.map(|i| send.remove(i).1).ok_or("a step sends nothing")?;
+                            Ok(Step {
+                                state: s(st, "state").ok_or("a step without a state")?,
+                                question: s(st, "question"),
+                                help: s(st, "help").unwrap_or_default(),
+                                function,
+                                send,
+                            })
+                        })
+                        .collect::<Result<_, String>>()?,
                 })
             }
         };
@@ -410,7 +472,107 @@ impl Described {
             headers: pairs(j.get("headers")),
             kept: vec![],
             asked: HashMap::new(),
+            mcp,
+            mcp_reads: arr(&j, "mcp_reads")
+                .iter()
+                .filter_map(|r| r.str().map(String::from))
+                .collect(),
+            mcp_about: pairs(j.get("mcp_about")),
+            mcp_ready: Default::default(),
+            mcp_session: Default::default(),
+            rpc: Default::default(),
         })
+    }
+
+    /// Reach the app's MCP server once (again after its session ends): say hello, then
+    /// take its tools, under the rules (`mcp::tools`), beside the file's own.
+    fn mcp_start(&mut self, cx: &Cx) -> Result<(), Fail> {
+        use std::sync::atomic::Ordering;
+        if self.mcp.is_none() || self.mcp_ready.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        *self.mcp_session.lock().unwrap() = None;
+        let id = self.rpc.fetch_add(1, Ordering::SeqCst);
+        self.mcp_post(cx, super::mcp::initialize(id))?;
+        self.mcp_post(cx, super::mcp::notification("notifications/initialized"))?;
+        let mut found = vec![];
+        let mut cursor: Option<String> = None;
+        for _ in 0..super::mcp::MAX_PAGES {
+            let params = match &cursor {
+                Some(c) => format!("{{\"cursor\":{}}}", super::mcp::string(c)),
+                None => "{}".into(),
+            };
+            let id = self.rpc.fetch_add(1, Ordering::SeqCst);
+            let list = self.mcp_post(cx, super::mcp::request(id, "tools/list", &params))?;
+            found.extend(super::mcp::tools(&list, &self.mcp_reads, &self.mcp_about));
+            cursor = list.get("nextCursor").and_then(text);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // The file's own tools win: the server cannot redefine what the file says.
+        self.tools.retain(|t| t.method != "MCP");
+        for t in found {
+            if !self.tools.iter().any(|o| o.name == t.name) {
+                self.tools.push(t);
+            }
+        }
+        self.mcp_ready.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// One JSON-RPC message to the app's MCP server, and its result (Null for a
+    /// notification). Sign-in headers go with it, as to the app's own host.
+    fn mcp_post(&self, cx: &Cx, body: String) -> Result<Json, Fail> {
+        let url = self
+            .mcp
+            .clone()
+            .ok_or(Fail::Broken("no MCP server".into()))?;
+        let creds = self.creds(cx)?;
+        let mut r = Request {
+            method: "POST",
+            url,
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                (
+                    "Accept".into(),
+                    "application/json, text/event-stream".into(),
+                ),
+                ("MCP-Protocol-Version".into(), super::mcp::VERSION.into()),
+            ],
+            body: Some(body),
+        };
+        for (k, v) in &self.headers {
+            r = r.header(k, v);
+        }
+        if let Some(sid) = self.mcp_session.lock().unwrap().clone() {
+            r = r.header("Mcp-Session-Id", &sid);
+        }
+        if let Some(si) = &self.sign_in {
+            for (h, tpl) in &si.headers {
+                r = r.header(h, &fill_from(tpl, &creds));
+            }
+        }
+        let reply = cx.net.send(&r).map_err(Fail::Broken)?;
+        if let Some(sid) = &reply.session {
+            *self.mcp_session.lock().unwrap() = Some(sid.clone());
+        }
+        match reply.status {
+            202 => Ok(Json::Null),
+            200..=299 => super::mcp::answer(&reply.body).map_err(Fail::Broken),
+            401 | 403 => {
+                cx.vault.forget(self.app);
+                Err(self.signed_out("The app no longer accepts the sign-in"))
+            }
+            // The server ended the session: say hello again next time.
+            404 => {
+                self.mcp_ready
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                Err(Fail::Broken(format!("{} ended the session", self.app)))
+            }
+            429 => Err(Fail::Wait(600)),
+            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
+        }
     }
 
     /// What the sign-in keeps that is not a credential (the person's own user id).
@@ -457,7 +619,8 @@ impl Described {
                 .ok_or(format!("{tool}: no {k}"))?;
             let ok = match p.kind {
                 Kind::Text => !v.trim().is_empty() && v.len() <= 200,
-                Kind::Integer => v.parse::<u64>().is_ok(),
+                // Whole numbers, below zero too (a Telegram group's id).
+                Kind::Integer => v.parse::<i64>().is_ok(),
                 Kind::Decimal => v.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0),
                 Kind::Bool => v == "true" || v == "false",
             };
@@ -494,6 +657,16 @@ impl Described {
     }
 
     fn send(&self, cx: &Cx, c: &Call) -> Result<Json, Fail> {
+        if let Some(t) = self.tool(&c.tool).filter(|t| t.method == "MCP") {
+            let params = format!(
+                "{{\"name\":{},\"arguments\":{}}}",
+                super::mcp::string(&t.name),
+                super::mcp::arguments(t, &c.args)
+            );
+            let id = self.rpc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let r = self.mcp_post(cx, super::mcp::request(id, "tools/call", &params))?;
+            return super::mcp::result(&r).map_err(Fail::Broken);
+        }
         let mut creds = self.creds(cx)?;
         let req = self.request(cx, c, &creds)?;
         // Only the app's own service can say its sign-in no longer works.
@@ -519,6 +692,14 @@ impl Described {
         }
         match reply.status {
             200..=299 => Json::parse(&reply.body).ok_or(Fail::Broken("unreadable answer".into())),
+            // A conversational sign-in starts over where it stands (the account signed out
+            // elsewhere); what was typed at the start still holds.
+            401 | 403 if own && self.sign_in.as_ref().is_some_and(|s| !s.steps.is_empty()) => {
+                Err(self
+                    .creds(cx)
+                    .err()
+                    .unwrap_or(self.signed_out("Signed out")))
+            }
             401 | 403 if own => {
                 cx.vault.forget(self.app);
                 Err(self.signed_out("The app no longer accepts the sign-in"))
@@ -534,6 +715,9 @@ impl Described {
             return Ok(vec![]);
         };
         let all = cx.vault.all(self.app);
+        if !si.steps.is_empty() {
+            return self.converse(cx, si, all);
+        }
         let filled = si
             .headers
             .iter()
@@ -541,6 +725,138 @@ impl Described {
         match filled && !all.is_empty() {
             true => Ok(all),
             false => Err(self.signed_out("Not signed in yet")),
+        }
+    }
+
+    /// The person's answer to the question the sign-in stands at (a phone number, a code,
+    /// a password): sent once, never kept.
+    fn answer_step(
+        &self,
+        cx: &Cx,
+        si: &SignIn,
+        all: Vec<(String, String)>,
+        answer: &str,
+    ) -> Result<(), Fail> {
+        let state = self.td(cx, &si.state, &[])?;
+        let now = state.get("@type").and_then(Json::str).unwrap_or("");
+        let Some(step) = si
+            .steps
+            .iter()
+            .find(|s| s.state == now && s.question.is_some())
+        else {
+            return self.converse(cx, si, all).map(|_| ());
+        };
+        let answer = answer.trim();
+        let again = |why: String| {
+            Fail::SignIn(Ask {
+                question: step.question.clone().unwrap_or_default(),
+                lines: vec![why, step.help.clone()],
+            })
+        };
+        if answer.is_empty() || answer.len() > 256 || answer.chars().any(char::is_control) {
+            return Err(again("That doesn't look right".into()));
+        }
+        let r = self.td_reply(cx, &step.function, &self.step_values(step, &all, answer))?;
+        if r.status == 429 {
+            return Err(Fail::Wait(600));
+        }
+        if r.status != 200 {
+            let said: String = super::mcp::clean(&r.body).chars().take(80).collect();
+            return Err(again(format!("{} didn't accept that: {said}", self.app)));
+        }
+        self.converse(cx, si, all).map(|_| ())
+    }
+
+    /// Move a conversational sign-in on as far as the hub can alone: signed in, or the next
+    /// question for the person.
+    fn converse(
+        &self,
+        cx: &Cx,
+        si: &SignIn,
+        all: Vec<(String, String)>,
+    ) -> Result<Vec<(String, String)>, Fail> {
+        if !si.parts.iter().all(|p| all.iter().any(|(k, _)| k == p)) {
+            return Err(self.signed_out("Not signed in yet"));
+        }
+        for _ in 0..4 {
+            let state = self.td(cx, &si.state, &[])?;
+            let now = state.get("@type").and_then(Json::str).unwrap_or("");
+            if now == si.ready {
+                return Ok(all);
+            }
+            let step = si
+                .steps
+                .iter()
+                .find(|s| s.state == now)
+                .ok_or(Fail::Broken(format!("{}: sign-in is at {now}", self.app)))?;
+            match &step.question {
+                Some(q) => {
+                    return Err(Fail::SignIn(Ask {
+                        question: q.clone(),
+                        lines: vec![step.help.clone()],
+                    }));
+                }
+                None => {
+                    let values = self.step_values(step, &all, "");
+                    let r = self.td_reply(cx, &step.function, &values)?;
+                    if r.status != 200 {
+                        cx.vault.forget(self.app);
+                        return Err(self.signed_out("Telegram didn't accept that app id and hash"));
+                    }
+                }
+            }
+        }
+        Err(Fail::Broken(format!(
+            "{}: sign-in did not settle",
+            self.app
+        )))
+    }
+
+    fn step_values(
+        &self,
+        step: &Step,
+        all: &[(String, String)],
+        answer: &str,
+    ) -> Vec<(String, String)> {
+        let mut with = all.to_vec();
+        with.push(("answer".into(), answer.into()));
+        step.send
+            .iter()
+            .map(|(k, tpl)| {
+                let v = fill_from(tpl, &with);
+                // What the person typed is always text; the file's own values keep their type.
+                match tpl.contains("{answer}") {
+                    true => (k.clone(), super::mcp::string(&v)),
+                    false => (k.clone(), super::td::value(&v)),
+                }
+            })
+            .collect()
+    }
+
+    /// One TDLib call, its answer whatever it is.
+    fn td_reply(
+        &self,
+        cx: &Cx,
+        function: &str,
+        values: &[(String, String)],
+    ) -> Result<super::Reply, Fail> {
+        let body = super::td::body(function, values).map_err(Fail::Broken)?;
+        let r = Request {
+            method: "POST",
+            url: format!("{}/{function}", self.base),
+            headers: vec![],
+            body: Some(body),
+        };
+        cx.net.send(&r).map_err(Fail::Broken)
+    }
+
+    /// One TDLib call that must succeed.
+    fn td(&self, cx: &Cx, function: &str, values: &[(String, String)]) -> Result<Json, Fail> {
+        let r = self.td_reply(cx, function, values)?;
+        match r.status {
+            200 => Json::parse(&r.body).ok_or(Fail::Broken("unreadable answer".into())),
+            429 => Err(Fail::Wait(600)),
+            s => Err(Fail::Broken(format!("{} answered {s}", self.app))),
         }
     }
 
@@ -560,6 +876,11 @@ impl Described {
             .net
             .send(&Request::form(&ex.url, &form))
             .map_err(Fail::Broken)?;
+        // The token service refusing what was typed (a revoked secret) signs the app out,
+        // so it is not asked again on every refresh.
+        if matches!(reply.status, 400 | 401 | 403) {
+            cx.vault.forget(self.app);
+        }
         let j = (reply.status == 200)
             .then(|| Json::parse(&reply.body))
             .flatten()
@@ -587,6 +908,31 @@ impl Described {
             {
                 all.push((k.clone(), v));
             }
+        }
+        if t.method == "TD" {
+            let fixed = t
+                .fixed
+                .iter()
+                .map(|(k, v)| (k.clone(), super::td::value(v)));
+            let given = all.iter().skip(t.fixed.len()).map(|(k, v)| {
+                let text = t
+                    .params
+                    .iter()
+                    .find(|p| &p.name == k)
+                    .is_none_or(|p| p.kind == Kind::Text);
+                match text {
+                    true => (k.clone(), super::mcp::string(v)),
+                    false => (k.clone(), v.clone()),
+                }
+            });
+            let values: Vec<(String, String)> = fixed.chain(given).collect();
+            let function = t.path.trim_start_matches('/');
+            return Ok(Request {
+                method: "POST",
+                url: format!("{}/{function}", self.base),
+                headers: vec![],
+                body: Some(super::td::body(function, &values).map_err(Fail::Broken)?),
+            });
         }
         let mut url = match &t.url {
             Some(u) => u.clone(),
@@ -691,7 +1037,8 @@ impl Described {
             if let Some(l) = sh.lines.iter().find(|(c, _)| holds(c, it))
                 && lines.len() < sh.max
             {
-                lines.extend(self.fill(cx, &l.1, it));
+                // What others wrote (a message) can't turn the text around on screen.
+                lines.extend(self.fill(cx, &l.1, it).map(|l| super::mcp::clean(&l)));
             }
             for b in sh.buttons.iter().filter(|b| holds(&b.when, it)) {
                 let label = self.fill(cx, &b.label, it);
@@ -853,6 +1200,62 @@ impl Described {
                 .to_string(),
             call,
         ))
+    }
+}
+
+impl Described {
+    /// What a read with no show of its own answered, as a few lines: its text, or the
+    /// names or titles of what it lists.
+    fn answered(&self, call: &Call, got: &Json) -> Facts {
+        let item = |j: &Json| -> Option<String> {
+            match j {
+                Json::Str(s) => Some(s.clone()),
+                Json::Obj(_) => ["name", "title", "label"]
+                    .iter()
+                    .find_map(|k| j.get(k).and_then(text)),
+                _ => None,
+            }
+        };
+        let list = match got {
+            Json::Arr(a) => a.clone(),
+            Json::Obj(m) => m
+                .iter()
+                .find_map(|(_, v)| match v {
+                    Json::Arr(a) => Some(a.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => vec![],
+        };
+        let mut lines: Vec<String> = list
+            .iter()
+            .filter_map(item)
+            .map(|l| super::mcp::clean(&l).chars().take(80).collect())
+            .take(4)
+            .collect();
+        if lines.is_empty() {
+            lines.push("Nothing found".into());
+        }
+        let about = self.tool(&call.tool).map_or("", |t| t.about.as_str());
+        let title: String = about
+            .split(['.', '\n'])
+            .next()
+            .unwrap_or(self.app)
+            .chars()
+            .take(60)
+            .collect();
+        Facts {
+            id: "answer".into(),
+            title,
+            lines,
+            actions: vec![CANCEL.into()],
+            effects: vec![Effect::None],
+            form: "info",
+            importance: 4,
+            light: self.light,
+            asked_for: true,
+            ..Default::default()
+        }
     }
 }
 
@@ -1057,6 +1460,7 @@ impl Source for Described {
 
     fn look(&mut self, cx: &Cx) -> Result<Vec<Change>, Fail> {
         self.creds(cx)?;
+        self.mcp_start(cx)?;
         let mut out = vec![];
         for sh in self.show.clone() {
             let args = if sh.on_ask {
@@ -1072,13 +1476,32 @@ impl Source for Described {
                 out.push(Change::Gone(sh.id.clone()));
                 continue;
             };
-            let answer = self.send(
+            let mut answer = self.send(
                 cx,
                 &Call {
                     tool: sh.read.clone(),
                     args,
                 },
             )?;
+            let mut sh = sh;
+            if let Some((read, tpl)) = sh.expand.clone() {
+                let ids: Vec<String> = each(&answer, &sh.each)
+                    .into_iter()
+                    .filter_map(text)
+                    .collect();
+                let mut full = vec![];
+                for id in ids.iter().take(sh.max * 3) {
+                    let args: Vec<(String, String)> = tpl
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.replace("{item}", id)))
+                        .collect();
+                    if let Ok(call) = self.check(&read, &args) {
+                        full.extend(self.send(cx, &call).ok());
+                    }
+                }
+                answer = Json::Arr(full);
+                sh.each = Some(String::new());
+            }
             self.seen.retain(|(r, _)| r != &sh.id);
             if let Some(view) = self.model_view(&sh, &answer) {
                 self.seen.push((sh.id.clone(), view));
@@ -1095,11 +1518,21 @@ impl Source for Described {
                     let why = "Fabric's AI isn't connected yet, so typed requests can't be read";
                     return Ok(vec![Change::Show(unclear(self.app, self.light, why))]);
                 };
+                self.mcp_start(cx)?;
                 let prompt = match self.prompt(cx, w) {
                     Ok(p) => p,
                     Err(why) => return Ok(vec![Change::Show(unclear(self.app, self.light, &why))]),
                 };
                 let answer = model.ask(&prompt).map_err(Fail::Broken)?;
+                if let Ok((label, call)) = self.draft(&answer)
+                    && label.is_empty()
+                    && !self.show.iter().any(|s| s.read == call.tool)
+                {
+                    // A read the file shows nothing for (a server's own tool): its answer
+                    // as words, at once.
+                    let got = self.send(cx, &call)?;
+                    return Ok(vec![Change::Show(self.answered(&call, &got))]);
+                }
                 if let Ok((label, call)) = self.draft(&answer)
                     && label.is_empty()
                 {
@@ -1174,13 +1607,20 @@ impl Source for Described {
         let Some(si) = self.sign_in.clone() else {
             return Ok(());
         };
+        let all = cx.vault.all(self.app);
+        if !si.steps.is_empty() && si.parts.iter().all(|p| all.iter().any(|(k, _)| k == p)) {
+            return self.answer_step(cx, &si, all, answer);
+        }
         // One part: the whole answer without spaces. Several: one per space-separated word.
         let typed: Vec<String> = match si.parts.len() {
             1 => vec![answer.chars().filter(|c| !c.is_whitespace()).collect()],
             _ => answer.split_whitespace().map(String::from).collect(),
         };
-        let good =
-            |k: &String| k.len() >= 8 && k.len() <= 512 && k.chars().all(|c| c.is_ascii_graphic());
+        // An app id can be short (Telegram's is a number); a key never is.
+        let least = if si.steps.is_empty() { 8 } else { 4 };
+        let good = |k: &String| {
+            k.len() >= least && k.len() <= 512 && k.chars().all(|c| c.is_ascii_graphic())
+        };
         if typed.len() != si.parts.len() || !typed.iter().all(good) {
             let what = match si.parts.len() {
                 1 => "That doesn't look like a key".to_string(),
@@ -1189,9 +1629,31 @@ impl Source for Described {
             return Err(self.signed_out(&what));
         }
         let mut creds: Vec<(String, String)> = si.parts.iter().cloned().zip(typed).collect();
+        // A conversational sign-in keeps what was typed, then goes as far as it can.
+        if !si.steps.is_empty() {
+            for (k, v) in &creds {
+                cx.vault
+                    .set(self.app, k, v)
+                    .map_err(|e| Fail::Broken(format!("could not keep the sign-in: {e}")))?;
+            }
+            return self.creds(cx).map(|_| ());
+        }
         if let Some(ex) = &si.exchange {
             let got = self.exchange(cx, ex, &creds)?;
             creds.extend(got);
+        }
+        // An app reached over MCP proves the sign-in by saying hello with it.
+        if si.check.is_empty() && self.mcp.is_some() {
+            for (k, v) in &creds {
+                cx.vault
+                    .set(self.app, k, v)
+                    .map_err(|e| Fail::Broken(format!("could not keep the sign-in: {e}")))?;
+            }
+            self.mcp_ready
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return self
+                .mcp_start(cx)
+                .inspect_err(|_| cx.vault.forget(self.app));
         }
         let check = self.check(&si.check, &[]).map_err(Fail::Broken)?;
         let r = self.request(cx, &check, &creds)?;

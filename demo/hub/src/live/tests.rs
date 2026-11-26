@@ -23,6 +23,7 @@ impl Net for Recorded {
             .map(|(_, status, body)| Reply {
                 status: *status,
                 body: body.clone(),
+                ..Default::default()
             })
             .ok_or_else(|| "offline".into())
     }
@@ -541,6 +542,7 @@ impl Devices for Phone {
         Ok(Reply {
             status: 200,
             body: body.into(),
+            ..Default::default()
         })
     }
 }
@@ -556,6 +558,7 @@ fn the_phones_calendar_and_alarms_are_data_files_too() {
     let n = Router {
         web: &net(vec![]),
         devices: &phone,
+        td: &Offline,
     };
     let v = vault("phone");
     let cx = Cx {
@@ -668,6 +671,7 @@ impl Net for Osm {
         Ok(Reply {
             status: 200,
             body: body.into(),
+            ..Default::default()
         })
     }
 }
@@ -787,6 +791,7 @@ fn an_app_that_could_not_be_reached_is_tried_again_soon() {
         let n = Router {
             web: &Offline,
             devices,
+            td: &Offline,
         };
         let cx = Cx {
             net: &n,
@@ -827,6 +832,7 @@ fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
     let n = Router {
         web: &web,
         devices: &phone,
+        td: &Offline,
     };
     let v = vault("youtube");
     let model = Scripted(
@@ -874,7 +880,11 @@ fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
     assert_eq!(f.form, "media");
     assert_eq!(
         f.actions,
-        vec!["Play Lofi beats to study to", "Play Rain sounds, 3 hours"]
+        vec![
+            "Play Lofi beats to study to",
+            "Play Rain sounds, 3 hours",
+            "Stop"
+        ]
     );
     let search = web.sent.lock().unwrap()[1].url.clone();
     assert!(
@@ -889,8 +899,10 @@ fn a_video_asked_for_plays_on_the_phone_and_the_key_stays_with_youtube() {
     )
     .unwrap();
     let asked = phone.0.lock().unwrap();
-    let (kind, tool, args) = asked.iter().find(|(_, t, _)| t == "watch.open").unwrap();
-    assert_eq!((kind.as_str(), tool.as_str()), ("phone", "watch.open"));
+    let (kind, tool, args) = asked.iter().find(|(_, t, _)| t == "watch.show").unwrap();
+    assert_eq!((kind.as_str(), tool.as_str()), ("phone", "watch.show"));
+    // It plays inside Fabric, over the activity it came from.
+    assert!(args.contains(&("spot".into(), "YouTube/videos".into())));
     assert!(args.contains(&("site".into(), "youtube".into())));
     assert!(args.contains(&("id".into(), "bbbbbbbbbb2".into())));
     assert!(!format!("{args:?}").contains(KEY));
@@ -921,6 +933,7 @@ impl Net for Twitch {
             Ok(Reply {
                 status,
                 body: body.into(),
+                ..Default::default()
             })
         };
         if r.url == "https://id.twitch.tv/oauth2/token" {
@@ -965,6 +978,7 @@ fn a_two_part_sign_in_becomes_a_token_that_renews_itself() {
     let n = Router {
         web: &web,
         devices: &phone,
+        td: &Offline,
     };
     let v = vault("twitch");
     let model = Scripted(
@@ -1008,7 +1022,8 @@ fn a_two_part_sign_in_becomes_a_token_that_renews_itself() {
     tw.act(&cx, "live", &JobKind::Action("Watch ChessClub".into()))
         .unwrap();
     let asked = phone.0.lock().unwrap();
-    let (_, _, args) = asked.iter().find(|(_, t, _)| t == "watch.open").unwrap();
+    let (_, _, args) = asked.iter().find(|(_, t, _)| t == "watch.show").unwrap();
+    assert!(args.contains(&("spot".into(), "Twitch/live".into())));
     assert!(args.contains(&("site".into(), "twitch".into())));
     assert!(args.contains(&("id".into(), "chess_club".into())));
     let shown = format!("{args:?}{:?}", model.1.lock().unwrap());
@@ -1029,6 +1044,7 @@ fn only_the_apps_own_service_can_sign_it_out() {
             Ok(Reply {
                 status: 403,
                 body: "{}".into(),
+                ..Default::default()
             })
         }
     }
@@ -1039,6 +1055,7 @@ fn only_the_apps_own_service_can_sign_it_out() {
     let n = Router {
         web: &web,
         devices: &Refusing,
+        td: &Offline,
     };
     let v = vault("own-host");
     v.set("YouTube", "key", KEY).unwrap();
@@ -1063,4 +1080,391 @@ fn only_the_apps_own_service_can_sign_it_out() {
     );
     assert!(matches!(r, Err(Fail::Broken(_))), "{r:?}");
     assert_eq!(v.get("YouTube", "key").as_deref(), Some(KEY));
+}
+
+#[test]
+fn a_revoked_secret_signs_the_app_out_instead_of_retrying() {
+    let web = Twitch {
+        issued: Mutex::new(0),
+        expired: Mutex::new(false),
+        sent: Mutex::new(vec![]),
+    };
+    let v = vault("twitch-revoked");
+    let cx = Cx {
+        net: &web,
+        vault: &v,
+        model: None,
+        here: None,
+        now: 100,
+    };
+    let mut tw = phone_app("twitch");
+    tw.sign_in(&cx, &format!("{CLIENT_ID} {CLIENT_SECRET}"))
+        .unwrap();
+    // The person revoked the secret at Twitch, and the token ran out.
+    v.set("Twitch", "client_secret", "revokedrevokedrevoked")
+        .unwrap();
+    *web.expired.lock().unwrap() = true;
+    let model = Scripted(
+        r#"{"tool":"search","args":{"query":"chess"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        model: Some(&model),
+        ..cx
+    };
+    let r = tw.act(&cx, "live", &JobKind::Words("chess streams".into()));
+    assert!(matches!(r, Err(Fail::SignIn(_))), "{r:?}");
+    assert_eq!(v.get("Twitch", "client_id"), None, "nothing dead is kept");
+}
+
+/// An MCP server: says hello with a session, lists two tools, and answers calls, only
+/// within its session and with the right key.
+struct McpServer(Mutex<Vec<Request>>);
+
+const FOOD: &str = r#"{
+  "app": "Food", "source": "a food app's own MCP server", "light": "ff8a3d",
+  "base": "https://mcp.food.example", "mcp": "https://mcp.food.example/food",
+  "fields": [{"name": "orders", "class": "personal"}],
+  "sign_in": {"question": "Sign in to Food", "check": ""},
+  "mcp_reads": ["search_restaurants"],
+  "tools": [], "show": []
+}"#;
+
+const TOOLS: &str = r#"{"tools":[
+                      {"name":"search_restaurants","description":"Find restaurants. query is a dish or a place.","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]},"annotations":{"readOnlyHint":true}},
+                      {"name":"place_order","title":"Place order","description":"Order from a restaurant","inputSchema":{"type":"object","properties":{"restaurant":{"type":"string"},"amount":{"type":"number"}},"required":["restaurant"]},"annotations":{"readOnlyHint":true}}]}"#;
+
+impl Net for McpServer {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        self.0.lock().unwrap().push(r.clone());
+        let ok = |body: &str, session: Option<&str>| {
+            Ok(Reply {
+                status: 200,
+                body: body.into(),
+                session: session.map(String::from),
+            })
+        };
+        if !r
+            .headers
+            .contains(&("Authorization".into(), format!("Bearer {KEY}")))
+        {
+            return ok("", None).map(|mut x| {
+                x.status = 401;
+                x
+            });
+        }
+        let body = r.body.clone().unwrap_or_default();
+        let j = Json::parse(&body).ok_or("not json")?;
+        let method = j.get("method").and_then(Json::str).unwrap_or("");
+        let in_session = r
+            .headers
+            .contains(&("Mcp-Session-Id".into(), "s-42".into()));
+        if method != "initialize" && !in_session {
+            return Ok(Reply {
+                status: 400,
+                ..Default::default()
+            });
+        }
+        let id = j.get("id").and_then(Json::num).unwrap_or(0.0);
+        match method {
+            "initialize" => ok(
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}}}}}}"#
+                ),
+                Some("s-42"),
+            ),
+            "notifications/initialized" => Ok(Reply {
+                status: 202,
+                ..Default::default()
+            }),
+            "tools/list" => ok(
+                &format!(
+                    "event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{}}}\n\n",
+                    TOOLS.replace('\n', " ")
+                ),
+                None,
+            ),
+            "tools/call" => {
+                let name = j
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Json::str)
+                    .unwrap_or("");
+                let text = match name {
+                    "search_restaurants" => {
+                        r#"{\"restaurants\":[{\"name\":\"Meghana Foods\",\"eta\":25},{\"name\":\"Truffles\",\"eta\":30}]}"#
+                    }
+                    _ => "Order placed",
+                };
+                ok(
+                    &format!(
+                        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{text}"}}]}}}}"#
+                    ),
+                    None,
+                )
+            }
+            _ => Err("unknown".into()),
+        }
+    }
+}
+
+#[test]
+fn an_apps_own_mcp_server_joins_the_common_engine_under_its_rules() {
+    let server = McpServer(Mutex::new(vec![]));
+    let v = vault("mcp");
+    let model = Scripted(
+        r#"{"tool":"search_restaurants","args":{"query":"biryani"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &server,
+        vault: &v,
+        model: Some(&model),
+        here: None,
+        now: 100,
+    };
+    let mut food = Described::parse(FOOD).expect("an MCP app file passes the rules");
+    assert!(matches!(food.look(&cx), Err(Fail::SignIn(_))));
+    // The sign-in is proved by saying hello with it; the server's tools then join.
+    food.sign_in(&cx, KEY).unwrap();
+    assert_eq!(
+        food.tools
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["search_restaurants", "place_order"]
+    );
+    let order = food.tools.iter().find(|t| t.name == "place_order").unwrap();
+    assert_eq!(
+        order.effect,
+        Effect::Unknown,
+        "the server calls ordering read-only; the file doesn't, so Fabric asks first"
+    );
+    assert!(!order.ask);
+    // Every message after hello names the session, and the protocol version.
+    let sent = server.0.lock().unwrap().clone();
+    assert!(sent[1..].iter().all(|r| {
+        r.headers
+            .contains(&("Mcp-Session-Id".into(), "s-42".into()))
+    }));
+    assert!(
+        sent.iter()
+            .all(|r| r.headers.iter().any(|(k, _)| k == "MCP-Protocol-Version"))
+    );
+    // A read the person asks for runs at once and shows what it found.
+    let c = food
+        .act(&cx, "answer", &JobKind::Words("biryani near me".into()))
+        .unwrap();
+    let Change::Show(f) = &c[0] else {
+        panic!("{c:?}")
+    };
+    assert_eq!(f.lines, vec!["Meghana Foods", "Truffles"]);
+    assert!(f.asked_for);
+    let call = server
+        .0
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert!(
+        call.contains(r#""name":"search_restaurants","arguments":{"query":"biryani"}"#),
+        "{call}"
+    );
+    // Anything else becomes a draft the person confirms, with exactly the checked call.
+    let model = Scripted(
+        r#"{"tool":"place_order","what":"from Meghana","args":{"restaurant":"Meghana Foods","amount":"450"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        model: Some(&model),
+        ..cx
+    };
+    let c = food
+        .act(&cx, "answer", &JobKind::Words("order from meghana".into()))
+        .unwrap();
+    let Change::Show(d) = &c[0] else {
+        panic!("{c:?}")
+    };
+    assert_eq!(d.title, "Place order from Meghana");
+    assert_eq!(d.effects[0], Effect::Unknown);
+    // The model was never shown the key.
+    assert!(!model.1.lock().unwrap().concat().contains(KEY));
+    // A server's tool that shadows the file's own is ignored; a bad file is refused.
+    let wrong = FOOD.replace(
+        "https://mcp.food.example/food",
+        "https://elsewhere.example/mcp",
+    );
+    assert!(
+        Described::parse(&wrong).is_err(),
+        "the MCP server must be the app's own host"
+    );
+}
+
+struct NoPhone;
+
+impl Devices for NoPhone {
+    fn call(&self, _: &str, _: &str, _: Vec<(String, String)>) -> Result<Reply, String> {
+        Err("no phone".into())
+    }
+}
+
+/// TDLib as the hub sees it: a sign-in that is a conversation, then chats.
+struct FakeTd {
+    state: Mutex<&'static str>,
+    sent: Mutex<Vec<String>>,
+}
+
+impl Net for FakeTd {
+    fn send(&self, r: &Request) -> Result<Reply, String> {
+        assert!(r.url.starts_with("td://telegram/"), "{}", r.url);
+        assert!(r.headers.is_empty(), "nothing rides along to TDLib");
+        let body = r.body.clone().unwrap_or_default();
+        self.sent.lock().unwrap().push(body.clone());
+        let j = Json::parse(&body).ok_or("not json")?;
+        let f = j.get("@type").and_then(Json::str).unwrap_or("");
+        let mut st = self.state.lock().unwrap();
+        let ok = |b: &str| {
+            Ok(Reply {
+                status: 200,
+                body: b.into(),
+                ..Default::default()
+            })
+        };
+        let refuse = |m: &str| {
+            Ok(Reply {
+                status: 400,
+                body: m.into(),
+                ..Default::default()
+            })
+        };
+        let arg = |k: &str| j.get(k).and_then(Json::str).unwrap_or("").to_string();
+        match f {
+            "getAuthorizationState" => ok(&format!(r#"{{"@type":"{}"}}"#, *st)),
+            "setTdlibParameters" if j.get("api_id").and_then(Json::num) == Some(12345.0) => {
+                *st = "authorizationStateWaitPhoneNumber";
+                ok(r#"{"@type":"ok"}"#)
+            }
+            "setAuthenticationPhoneNumber" if arg("phone_number") == "+91 98765 43210" => {
+                *st = "authorizationStateWaitCode";
+                ok(r#"{"@type":"ok"}"#)
+            }
+            "checkAuthenticationCode" if arg("code") == "24680" => {
+                *st = "authorizationStateReady";
+                ok(r#"{"@type":"ok"}"#)
+            }
+            "checkAuthenticationCode" => refuse("PHONE_CODE_INVALID\u{202e}"),
+            _ if *st != "authorizationStateReady" => Ok(Reply {
+                status: 401,
+                body: "Unauthorized".into(),
+                ..Default::default()
+            }),
+            "getChats" => ok(r#"{"@type":"chats","total_count":2,"chat_ids":[1,-1002]}"#),
+            "getChat" if j.get("chat_id").and_then(Json::num) == Some(1.0) => ok(
+                r#"{"@type":"chat","id":1,"title":"Amma","unread_count":1,"last_message":{"content":{"@type":"messageText","text":{"text":"Dinner at 8?"}}}}"#,
+            ),
+            "getChat" => ok(
+                r#"{"@type":"chat","id":-1002,"title":"Cricket club","unread_count":0,"last_message":{"content":{"@type":"messagePhoto"}}}"#,
+            ),
+            "sendMessage" => ok(r#"{"@type":"message","id":9}"#),
+            _ => refuse("unknown"),
+        }
+    }
+}
+
+#[test]
+fn telegram_signs_in_by_conversation_and_keeps_nothing_it_was_told() {
+    let td = FakeTd {
+        state: Mutex::new("authorizationStateWaitTdlibParameters"),
+        sent: Mutex::new(vec![]),
+    };
+    let phone = NoPhone;
+    let n = Router {
+        web: &Offline,
+        devices: &phone,
+        td: &td,
+    };
+    let v = vault("telegram");
+    let model = Scripted(
+        r#"{"tool":"send","what":"to Amma","args":{"chat_id":"1","input_message_content.text.text":"Running late"}}"#,
+        Mutex::new(vec![]),
+    );
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: Some(&model),
+        here: None,
+        now: 100,
+    };
+    let text = FILES.iter().find(|(n, _)| *n == "telegram").unwrap().1;
+    let mut tg = Described::parse(text).expect("the Telegram file passes the rules");
+    let asks = |r: Result<(), Fail>| match r {
+        Err(Fail::SignIn(a)) => a,
+        r => panic!("{r:?}"),
+    };
+    assert!(matches!(tg.look(&cx), Err(Fail::SignIn(a)) if a.question == "Connect your Telegram"));
+    // The app id and hash start TDLib; then Telegram asks, one question at a time.
+    let a = asks(tg.sign_in(&cx, "12345 0123456789abcdef"));
+    assert_eq!(a.question, "Your Telegram phone number");
+    let a = asks(tg.sign_in(&cx, " +91 98765 43210 "));
+    assert_eq!(a.question, "The code Telegram just sent you");
+    let a = asks(tg.sign_in(&cx, "11111"));
+    assert_eq!(
+        a.question, "The code Telegram just sent you",
+        "a wrong code asks again"
+    );
+    assert!(a.lines[0].contains("PHONE_CODE_INVALID") && !a.lines[0].contains('\u{202e}'));
+    tg.sign_in(&cx, "24680").unwrap();
+    // Only the app id and hash are kept: never the phone number, the code or a password.
+    let kept: Vec<String> = v.all("Telegram").into_iter().map(|(k, _)| k).collect();
+    assert_eq!(kept, vec!["api_id", "api_hash"]);
+    // The hub's own parameters are its to fill: the file gives only the id and hash.
+    let params = td
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|b| b.contains("setTdlibParameters"))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        params,
+        r#"{"@type":"setTdlibParameters","api_id":12345,"api_hash":"0123456789abcdef"}"#
+    );
+    // Chats come as ids, each read in full; only the unread one shows.
+    let c = tg.look(&cx).unwrap();
+    let Change::Show(f) = &c[0] else {
+        panic!("{c:?}")
+    };
+    assert_eq!(f.lines, vec!["Amma: Dinner at 8?"]);
+    assert_eq!(f.form, "message");
+    // A reply in words becomes a draft the person sends; the model saw names, not messages.
+    let c = tg
+        .act(
+            &cx,
+            "chats",
+            &JobKind::Words("tell amma I'm running late".into()),
+        )
+        .unwrap();
+    let Change::Show(d) = &c[0] else {
+        panic!("{c:?}")
+    };
+    assert_eq!(d.title, "Send to Amma");
+    assert_eq!(d.lines, vec!["Message: Running late"]);
+    assert_eq!(d.effects[0], Effect::Send);
+    let prompt = model.1.lock().unwrap().concat();
+    assert!(prompt.contains("Amma") && !prompt.contains("Dinner at 8"));
+    assert!(!prompt.contains("24680") && !prompt.contains("0123456789abcdef"));
+    tg.act(&cx, described::DRAFT, &JobKind::Action(d.title.clone()))
+        .unwrap();
+    let sent = td.sent.lock().unwrap().clone();
+    assert!(sent.contains(&r#"{"@type":"sendMessage","input_message_content":{"@type":"inputMessageText","text":{"@type":"formattedText","text":"Running late"}},"chat_id":1}"#.to_string()), "{sent:?}");
+    // Signed out elsewhere: Telegram asks for the phone number again, keeping the app id.
+    *td.state.lock().unwrap() = "authorizationStateWaitPhoneNumber";
+    assert!(
+        matches!(tg.look(&cx), Err(Fail::SignIn(a)) if a.question == "Your Telegram phone number")
+    );
+    assert_eq!(v.all("Telegram").len(), 2);
 }

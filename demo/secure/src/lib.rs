@@ -30,6 +30,13 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
+/// Fresh random bytes from the system (a key for a local store).
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::getrandom(&mut b).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(b)
+}
+
 /// The largest record Noise allows, and the plaintext that fits in it.
 pub const MAX_RECORD: usize = 65535;
 const TAG: usize = 16;

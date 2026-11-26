@@ -71,6 +71,11 @@ pub fn call(j: &Jni, tool: &str, args: &[(String, String)]) -> (u16, String) {
         "alarm.set" => set_alarm(j, args),
         "location.here" => here(j),
         "watch.open" => watch(j, args),
+        "watch.show" => show(args),
+        "watch.stop" => {
+            crate::player::stop();
+            Ok("{\"stopped\":true}".into())
+        }
         _ => Err("no such tool".into()),
     });
     match r {
@@ -309,6 +314,20 @@ pub fn watch_url(site: &str, id: &str) -> Option<String> {
         "twitch" if ok(1..=25, "_") => Some(format!("https://www.twitch.tv/{id}")),
         _ => None,
     }
+}
+
+/// Play a video or stream inside Fabric's screen, over the activity `spot` (see `player`).
+fn show(args: &[(String, String)]) -> Result<String, String> {
+    let (site, id) = (
+        arg(args, "site").unwrap_or(""),
+        arg(args, "id").unwrap_or(""),
+    );
+    let page = crate::player::page(site, id).ok_or("not a video this phone plays")?;
+    let spot = arg(args, "spot")
+        .filter(|s| !s.is_empty() && s.len() < 80)
+        .ok_or("no spot")?;
+    crate::player::want(spot, page);
+    Ok("{\"playing\":true}".into())
 }
 
 /// Play a video or stream in its own app (or the browser), which the person returns from.

@@ -81,7 +81,11 @@ impl Hub {
     pub fn answer(&self, id: u32, status: u16, body: String) {
         let mut c = self.calls.lock().unwrap();
         if let Some(slot) = c.waiting.get_mut(&id) {
-            *slot = Some(crate::live::Reply { status, body });
+            *slot = Some(crate::live::Reply {
+                status,
+                body,
+                ..Default::default()
+            });
             self.answered.notify_all();
         }
     }

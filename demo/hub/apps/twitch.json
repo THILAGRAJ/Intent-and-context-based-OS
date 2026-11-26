@@ -41,12 +41,18 @@
       "name": "watch",
       "about": "Watch a live channel",
       "button": "Watch", "method": "POST", "effect": "none",
-      "url": "phone://phone/watch.open",
-      "fixed": {"site": "twitch"},
+      "url": "phone://phone/watch.show",
+      "fixed": {"site": "twitch", "spot": "Twitch/live"},
       "params": [
         {"name": "id", "type": "text"},
         {"name": "name", "type": "text", "show": "Channel"}
       ]
+    },
+    {
+      "name": "stop",
+      "about": "Stop playing",
+      "button": "Stop", "method": "POST", "effect": "none",
+      "url": "phone://phone/watch.stop"
     }
   ],
   "show": [
@@ -63,6 +69,7 @@
       "buttons": [
         {"label": "Watch {display_name}", "tool": "watch", "args": {"id": "{broadcaster_login}", "name": "{display_name}"}}
       ],
+      "root_buttons": [{"label": "Stop", "tool": "stop", "args": {}}],
       "model_sees": ["display_name", "game_name"]
     }
   ]

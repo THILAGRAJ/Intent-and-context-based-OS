@@ -10,6 +10,8 @@ Every time the code changes, GitHub builds the app, runs it in an Android 11 emu
 
 Milestones are kept as their own releases and never replaced. Stage 1 (the shape engine): https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/download/stage-1/fabric.apk
 
+Each one also installs as its own app, so they sit side by side on the phone. The latest build is called **Fabric latest**, Stage 1 is called **Fabric**, and a later milestone carries its own name. Installing one never replaces another. Each one is paired with the hub on its own, with its own code.
+
 The app shows Fabric's screens only when it is connected to a hub, which is the computer that runs Fabric's brain. Until it is paired with a hub, it asks you to type a pairing code.
 
 ## Try it in an emulator on your computer
