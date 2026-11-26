@@ -103,10 +103,23 @@ type Receive = unsafe extern "C" fn(f64) -> *const c_char;
 type Execute = unsafe extern "C" fn(*const c_char) -> *const c_char;
 type Create = unsafe extern "C" fn() -> i32;
 
+// Only a hub built against the system's C library can load TDLib; a fully static build
+// (the device images) has no loader, so Telegram says it isn't available there.
+#[cfg(target_env = "gnu")]
 #[link(name = "dl")]
 unsafe extern "C" {
     fn dlopen(file: *const c_char, mode: i32) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
+#[cfg(not(target_env = "gnu"))]
+unsafe fn dlopen(_: *const c_char, _: i32) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
+#[cfg(not(target_env = "gnu"))]
+unsafe fn dlsym(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    std::ptr::null_mut()
 }
 
 struct Lib {
