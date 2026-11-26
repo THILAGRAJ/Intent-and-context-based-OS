@@ -5,7 +5,7 @@ set -eu
 [ -e /dev/kvm ] && sudo chmod 666 /dev/kvm
 root=$(cd "$(dirname "$0")/../.." && pwd)
 sudo apt-get update -q && sudo apt-get install -y -q nginx-light openjdk-17-jre-headless unzip
-cargo build -q -p fabric-demo-hub -p fabric-secure -p fabric-device --manifest-path "$root/Cargo.toml"
+cargo build -q --release -p fabric-demo-hub -p fabric-secure -p fabric-device --manifest-path "$root/Cargo.toml"
 
 if [ ! -w /dev/kvm ]; then
     echo "No hardware acceleration here: the phone will open as a browser screen instead."
