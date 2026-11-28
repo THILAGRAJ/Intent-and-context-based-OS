@@ -3,8 +3,9 @@
 # hub on this machine playing the recorded morning, install the app, pair it by typing a
 # one-time code, and wait until the hub says the phone joined. Then watches the reel (the
 # shoe in it joins the video's scene), buys the shoe from there, asks for the standup
-# update, and watches the scene rearrange itself as the feed arrives, the ride nears the
-# drop-off and then ends. Saves a screenshot to target/emulator/phone.png.
+# update, and watches the scene rearrange itself as the ride nears the drop-off and ends,
+# and the club feed that waited takes its place. Saves a screenshot to
+# target/emulator/phone.png.
 # Needs adb, and the app: FABRIC_APK, or target/android/fabric.apk (demo/android/build-apk.sh).
 # FABRIC_TEST_KEEP=1 keeps the hub running afterwards, to try the app by hand.
 set -eu
@@ -136,10 +137,12 @@ sleep 2
 adb shell input text "read%smy%supdate"
 adb shell input keyevent 66
 sleep 8
-# Fabric rearranges the screen on its own: the club feed arrives and takes a share, the
-# ride grows as the drop-off nears, then steps aside when it ends.
-until_shown touch:feed 60
-until_shown touch:ride 90 gone
+# Fabric rearranges the screen on its own: the ride grows as the drop-off nears, then
+# steps aside when it ends (about two minutes into the scene). The club feed arrives
+# while the phone is full and too small a share to say anything, so it waits, counted,
+# and takes the room the ride leaves.
+until_shown touch:ride 150 gone
+until_shown touch:feed 30
 adb logcat -d -s fabric
 # The phone answered the hub's calls on its own calendar and alarms (offline, they are the
 # only live apps). Only the status is logged, never what the calendar holds.
