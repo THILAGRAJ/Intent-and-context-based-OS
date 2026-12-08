@@ -1,0 +1,73 @@
+name: try-phone-live
+# Testing only. Run by hand from the Actions tab to use the latest Fabric phone app yourself,
+# live in a browser tab: a GitHub computer runs the app on a pretend Android 11 phone, with a
+# hub playing the recorded morning, and shows the phone as a web page behind your password.
+# The link is in this run's summary. It stays up for the minutes you choose, or until you
+# cancel the run. Free while this repository is public (GitHub's limit: 6 hours a run).
+# Guide: testing/live-emulator/README.md
+on:
+  workflow_dispatch:
+    inputs:
+      password:
+        description: "A password for the phone page (up to 8 letters or digits; you type it again in the browser)"
+        required: true
+      minutes:
+        description: "How long to keep the phone running, in minutes (most 330)"
+        default: "60"
+  # A short run checks the setup whenever a pull request changes it.
+  pull_request:
+    paths: [".github/workflows/try-phone-live.yml", "testing/live-emulator/**"]
+permissions:
+  contents: read
+concurrency: try-phone-live-${{ github.ref }}
+jobs:
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      # Read the password from the request itself, so it never shows in the log.
+      - name: Password
+        run: |
+          pw=$(jq -r '.inputs.password // empty' "$GITHUB_EVENT_PATH")
+          [ -n "$pw" ] || pw=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 8)
+          echo "::add-mask::$pw"
+          printf '%s' "$pw" >"$RUNNER_TEMP/password"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+      - name: Hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Start the phone (about 10 minutes)
+        run: testing/live-emulator/start.sh
+      - name: Link
+        run: |
+          link=$(cat target/live/link)
+          {
+            echo "## Your Fabric phone is ready"
+            echo
+            echo "**[Open the phone]($link)**, click **Connect** and type the password you chose."
+            echo
+            echo "Your mouse is your finger. When you are done, click **Cancel workflow** at the top of this run."
+          } >>"$GITHUB_STEP_SUMMARY"
+          echo "=================================================================="
+          echo " Open the phone: $link"
+          echo "=================================================================="
+      - name: Phone running (cancel this run to stop it)
+        env:
+          MINUTES: ${{ github.event_name == 'pull_request' && '3' || inputs.minutes }}
+        run: |
+          m=$(printf '%s' "$MINUTES" | tr -dc 0-9)
+          m=${m:-60}
+          [ "$m" -gt 330 ] && m=330
+          echo "Open the phone: $(cat target/live/link)"
+          for left in $(seq "$m" -1 1); do
+            [ $((left % 10)) = 0 ] && echo "$left minutes left"
+            if ! pgrep -f fabric-demo-hub >/dev/null; then
+              echo "::error::The hub stopped"; tail -n 50 target/live/hub.log; exit 1
+            fi
+            sleep 60
+          done
+          echo "Time is up: the phone is switched off."

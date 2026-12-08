@@ -16,7 +16,7 @@ The app shows Fabric's screens only when it is connected to a hub, which is the 
 
 ## Try it in an emulator on your computer
 
-No install at all: [try it in your browser](../testing/codespace/README.md) with a free GitHub Codespace (testing only).
+No install at all: [try it live in your browser](../testing/live-emulator/README.md), on a free GitHub computer (testing only).
 
 This works on a Mac or a Linux computer (not Windows yet; see the note at the end).
 
