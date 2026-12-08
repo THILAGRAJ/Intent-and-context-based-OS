@@ -43,7 +43,12 @@ bg hub env FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=m
 echo "::endgroup::"
 
 echo "::group::Phone"
-adb wait-for-device
+if ! timeout 300 adb wait-for-device; then
+    echo "::error::The pretend phone did not start"
+    emulator -accel-check || true
+    cat "$work/emulator.log"
+    exit 1
+fi
 i=0
 until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
     i=$((i + 1))
