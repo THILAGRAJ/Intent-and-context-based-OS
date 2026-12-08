@@ -104,7 +104,7 @@ echo "::group::Screen in the browser"
 export DISPLAY=:99
 bg xvfb Xvfb :99 -screen 0 540x1140x24
 sleep 2
-bg scrcpy scrcpy --max-size 1140 --window-borderless --window-x 0 --window-y 0 \
+bg scrcpy scrcpy --no-audio --max-size 1140 --window-borderless --window-x 0 --window-y 0 \
     --window-width 540 --window-height 1140 --render-driver=software
 mkdir -p "$work/vnc"
 x11vnc -storepasswd "$(cat "$RUNNER_TEMP/password")" "$work/vnc/passwd" >/dev/null 2>&1
