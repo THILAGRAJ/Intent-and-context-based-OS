@@ -11,6 +11,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$root/target/live
 rm -rf "$work" && mkdir -p "$work"
 sdk=$ANDROID_HOME
+# One place for the pretend phone, for both the tool that makes it and the emulator.
+export ANDROID_AVD_HOME="$work/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 export PATH="$sdk/platform-tools:$sdk/emulator:$sdk/cmdline-tools/latest/bin:$PATH"
 # Run a program in the background, detached from this step, its output in $work/$1.log.
 bg() {
@@ -27,7 +30,8 @@ curl -fsSLo "$work/cloudflared" \
 chmod +x "$work/cloudflared"
 yes | sdkmanager --licenses >/dev/null || true
 sdkmanager --install emulator platform-tools "system-images;android-30;google_apis;x86_64" >/dev/null
-echo no | avdmanager create avd -f -n fabric -d pixel_4 -k "system-images;android-30;google_apis;x86_64" >/dev/null
+echo no | avdmanager create avd -f -n fabric -d pixel_4 -k "system-images;android-30;google_apis;x86_64"
+emulator -list-avds | grep -qx fabric || { echo "::error::Could not make the pretend phone"; exit 1; }
 echo "::endgroup::"
 
 # Start the phone booting while the hub builds.
