@@ -31,9 +31,14 @@ apt() {
 apt update || apt update
 apt install -y --no-install-recommends xvfb x11vnc novnc websockify scrcpy ||
     apt install -y --no-install-recommends xvfb x11vnc novnc websockify scrcpy
+# Cloudflare's link program, a pinned release checked against its known fingerprint.
 curl -fsSLo "$work/cloudflared" \
-    https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-chmod +x "$work/cloudflared"
+    https://github.com/cloudflare/cloudflared/releases/download/2026.11.0/cloudflared-linux-amd64
+echo "51f7c68b57ed7269164075d7e789efce5b59355982f06392deeb037d982a51fd  $work/cloudflared" | sha256sum -c -
+sudo install -m 755 "$work/cloudflared" /usr/local/bin/cloudflared
+# The link programs come from outside companies: they run as a user of their own, which
+# cannot read the hub's settings, keys or files.
+id fabric-link >/dev/null 2>&1 || sudo useradd -m -s /usr/sbin/nologin fabric-link
 yes | sdkmanager --licenses >/dev/null || true
 sdkmanager --install emulator platform-tools "system-images;android-30;google_apis;x86_64" >/dev/null
 echo no | avdmanager create avd -f -n fabric -d pixel_4 -k "system-images;android-30;google_apis;x86_64"
@@ -48,13 +53,24 @@ echo "::group::Hub"
 cargo build -q -p fabric-demo-hub -p fabric-secure --manifest-path "$root/Cargo.toml"
 bin=$root/target/debug
 "$bin/fabric-keys" hub "$work/keys" >/dev/null
-# Real apps (FABRIC_REAL_APPS=1): the hub uses the internet, and the AI when FABRIC_OLLAMA is
-# set, and replays nothing; sign-ins are typed on the phone, sealed to the hub. Otherwise:
-# offline, the recorded morning.
+# Real apps (FABRIC_REAL_APPS=1): the hub uses the internet and replays nothing. Its AI
+# settings and app sign-ins come from the private folder $RUNNER_TEMP/hub (the workflow
+# writes it from repository secrets): only the hub reads them, never a program started
+# here, and the hub deletes the sign-in files once it has them in its vault.
+# Otherwise: offline, the recorded morning.
+private=${RUNNER_TEMP:-/tmp}/hub
 if [ "${FABRIC_REAL_APPS:-}" = 1 ]; then
-    bg hub env FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 "$bin/fabric-demo-hub"
+    # shellcheck disable=SC2016
+    bg hub env FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 \
+        FABRIC_SIGN_INS="$private/sign-ins" sh -c '
+            for v in OLLAMA OLLAMA_KEY OLLAMA_MODEL; do
+                if [ -s "$1/$v" ]; then export "FABRIC_$v=$(cat "$1/$v")"; fi
+                rm -f "$1/$v"
+            done
+            exec "$2"' sh "$private" "$bin/fabric-demo-hub"
 else
-    bg hub env -u FABRIC_OLLAMA FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 \
+    rm -rf "$private"
+    bg hub env FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 \
         FABRIC_SCENE=morning FABRIC_OFFLINE=1 "$bin/fabric-demo-hub"
 fi
 echo "::endgroup::"

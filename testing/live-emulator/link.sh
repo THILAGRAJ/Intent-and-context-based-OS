@@ -7,21 +7,20 @@
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$root/target/live
+# Run as the link programs' own user (start.sh makes it), which cannot read the hub's files.
 bg() {
     name=$1
     shift
-    setsid nohup "$@" >"$work/$name.log" 2>&1 </dev/null &
+    setsid nohup sudo -u fabric-link -H "$@" >"$work/$name.log" 2>&1 </dev/null &
 }
 ssh_opts="-T -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes"
 for service in cloudflare pinggy localhost.run cloudflare pinggy; do
-    pkill -f "cloudflared tunnel" || true
-    pkill -f "pinggy.io" || true
-    pkill -f "localhost.run" || true
+    sudo pkill -u fabric-link || true
     echo "Asking $service for a link"
     # shellcheck disable=SC2086
     case $service in
     cloudflare)
-        bg tunnel "$work/cloudflared" tunnel --no-autoupdate --url http://localhost:6080
+        bg tunnel cloudflared tunnel --no-autoupdate --url http://localhost:6080
         pattern='https://[a-z0-9-]+\.trycloudflare\.com' ;;
     pinggy)
         bg tunnel ssh $ssh_opts -p 443 -R0:localhost:6080 a.pinggy.io

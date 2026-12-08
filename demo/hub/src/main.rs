@@ -193,6 +193,7 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
     let td_dir = vault.join("telegram");
     let vault = live::Vault::new(vault, me);
     let model = ai::Ollama::from_env();
+    let mut given = given_sign_ins();
     thread::spawn(move || {
         // Telegram's local data on the hub, encrypted with a key of the hub's own.
         // Telegram's data is the hub user's alone, before TDLib writes anything there; if
@@ -234,6 +235,9 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
                 here: here.0,
                 now: now(),
             };
+            for (app, answer) in given.drain(..) {
+                runner.sign_in_given(&cx, &app, &answer, &*hub);
+            }
             runner.look(&cx, &*hub);
             if let Ok(job) = rx.recv_timeout(Duration::from_secs(10)) {
                 let cx = live::Cx { now: now(), ..cx };
@@ -241,6 +245,31 @@ fn go_live(hub: Arc<Hub>, vault: PathBuf, me: &Keypair, online: bool) {
             }
         }
     });
+}
+
+/// Sign-ins the hub's owner gave the hub itself (FABRIC_SIGN_INS: a private folder with one
+/// file per app, named after it, holding that app's answer), for a hub with no safe way to
+/// type them on a device. Each file is read once and deleted; the answer then lives only in
+/// the vault, like one typed on a device.
+fn given_sign_ins() -> Vec<(String, String)> {
+    let Some(dir) = std::env::var_os("FABRIC_SIGN_INS") else {
+        return vec![];
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        eprintln!("FABRIC_SIGN_INS is not a folder the hub can read");
+        return vec![];
+    };
+    let mut given = vec![];
+    for e in entries.flatten() {
+        let path = e.path();
+        let answer = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        let answer = answer.trim();
+        if let (Some(app), false) = (path.file_name().and_then(|n| n.to_str()), answer.is_empty()) {
+            given.push((app.to_string(), answer.to_string()));
+        }
+    }
+    given
 }
 
 /// The key Telegram's data on the hub is encrypted with: made once, kept in the vault
