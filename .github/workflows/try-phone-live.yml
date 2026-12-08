@@ -14,7 +14,7 @@ on:
       minutes:
         description: "How long to keep the phone running, in minutes (most 330)"
         default: "60"
-  # A short run checks the setup whenever a pull request changes it.
+  # A 10-minute run checks the setup whenever a pull request changes it.
   pull_request:
     paths: [".github/workflows/try-phone-live.yml", "testing/live-emulator/**"]
 permissions:
@@ -58,7 +58,7 @@ jobs:
           echo "=================================================================="
       - name: Phone running (cancel this run to stop it)
         env:
-          MINUTES: ${{ github.event_name == 'pull_request' && '3' || inputs.minutes }}
+          MINUTES: ${{ github.event_name == 'pull_request' && '10' || inputs.minutes }}
         run: |
           m=$(printf '%s' "$MINUTES" | tr -dc 0-9)
           m=${m:-60}
@@ -66,6 +66,15 @@ jobs:
           echo "Open the phone: $(cat target/live/link)"
           for left in $(seq "$m" -1 1); do
             [ $((left % 10)) = 0 ] && echo "$left minutes left"
+            # Free links can drop or move: if this one stops answering, get a new one.
+            if ! curl -fs -m 20 -o /dev/null "$(cat target/live/link)"; then
+              sleep 20
+              if ! curl -fs -m 20 -o /dev/null "$(cat target/live/link)" && testing/live-emulator/link.sh; then
+                echo "=================================================================="
+                echo " The link changed. Open the phone here: $(cat target/live/link)"
+                echo "=================================================================="
+              fi
+            fi
             if ! pgrep -f fabric-demo-hub >/dev/null; then
               echo "::error::The hub stopped"; tail -n 50 target/live/hub.log; exit 1
             fi

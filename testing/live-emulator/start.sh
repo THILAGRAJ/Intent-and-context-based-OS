@@ -110,47 +110,6 @@ mkdir -p "$work/vnc"
 x11vnc -storepasswd "$(cat "$RUNNER_TEMP/password")" "$work/vnc/passwd" >/dev/null 2>&1
 bg x11vnc x11vnc -display :99 -rfbauth "$work/vnc/passwd" -forever -shared -localhost -rfbport 5900
 bg websockify websockify --web /usr/share/novnc 6080 localhost:5900
-# A public link to the page. Cloudflare's free quick links are the first choice; they are
-# sometimes refused when many are asked for at once (status 429), so wait and ask again,
-# then fall back to localhost.run's free links (over ssh, no account either).
-ssh_opts="-T -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes"
-url=
-for try in 1 2 3 4; do
-    pkill -f "cloudflared tunnel" || true
-    pkill -f "localhost.run" || true
-    if [ "$try" -le 3 ]; then
-        echo "Asking Cloudflare for a link (try $try)"
-        bg tunnel "$work/cloudflared" tunnel --no-autoupdate --url http://localhost:6080
-        pattern='https://[a-z0-9-]*\.trycloudflare\.com'
-    else
-        echo "Asking localhost.run for a link"
-        # shellcheck disable=SC2086
-        bg tunnel ssh $ssh_opts -R 80:localhost:6080 nokey@localhost.run
-        pattern='https://[a-z0-9-]*\.lhr\.life'
-    fi
-    for _ in $(seq 30); do
-        url=$(grep -o "$pattern" "$work/tunnel.log" | head -n 1 || true)
-        [ -n "$url" ] && break 2
-        sleep 2
-    done
-    cat "$work/tunnel.log"
-    sleep 20
-done
-if [ -z "$url" ]; then
-    echo "::error::Could not get a public link; run the workflow again in a few minutes"
-    exit 1
-fi
-# A new link works only once it has spread: check it from here, as a browser would.
-page="$url/vnc.html?autoconnect=1&resize=scale"
-ok=
-for _ in $(seq 60); do
-    if curl -fs -o /dev/null "$page"; then ok=1 && break; fi
-    sleep 5
-done
-if [ -z "$ok" ]; then
-    echo "::error::The link $url does not answer"
-    exit 1
-fi
+"$(dirname "$0")/link.sh"
 pgrep -x scrcpy >/dev/null || { echo "::error::The phone's screen did not open"; cat "$work/scrcpy.log"; exit 1; }
 echo "::endgroup::"
-echo "$page" >"$work/link"
