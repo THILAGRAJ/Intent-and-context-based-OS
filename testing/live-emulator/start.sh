@@ -23,8 +23,14 @@ bg() {
 }
 
 echo "::group::Tools"
-sudo apt-get update -q
-sudo apt-get install -yq xvfb x11vnc novnc websockify scrcpy >/dev/null
+# Never wait on a question or on another installer; give up on a stuck download and retry.
+apt() {
+    sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a timeout 300 \
+        apt-get -q -o DPkg::Lock::Timeout=120 "$@"
+}
+apt update || apt update
+apt install -y --no-install-recommends xvfb x11vnc novnc websockify scrcpy ||
+    apt install -y --no-install-recommends xvfb x11vnc novnc websockify scrcpy
 curl -fsSLo "$work/cloudflared" \
     https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
 chmod +x "$work/cloudflared"
