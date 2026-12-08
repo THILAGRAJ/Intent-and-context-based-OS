@@ -14,6 +14,10 @@ on:
       minutes:
         description: "How long to keep the phone running, in minutes (most 330)"
         default: "60"
+      real_apps:
+        description: "Real apps instead of the recorded morning (sign in on the phone; AI from the FABRIC_OLLAMA secrets)"
+        type: boolean
+        default: false
   # A 10-minute run checks the setup whenever a pull request changes it.
   pull_request:
     paths: [".github/workflows/try-phone-live.yml", "testing/live-emulator/**"]
@@ -42,6 +46,12 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Start the phone (about 10 minutes)
         timeout-minutes: 30
+        env:
+          FABRIC_REAL_APPS: ${{ inputs.real_apps && '1' || '' }}
+          # Secrets never show in the log, and reach only the hub.
+          FABRIC_OLLAMA: ${{ inputs.real_apps && secrets.FABRIC_OLLAMA || '' }}
+          FABRIC_OLLAMA_KEY: ${{ inputs.real_apps && secrets.FABRIC_OLLAMA_KEY || '' }}
+          FABRIC_OLLAMA_MODEL: ${{ inputs.real_apps && secrets.FABRIC_OLLAMA_MODEL || '' }}
         run: testing/live-emulator/start.sh
       - name: Link
         run: |

@@ -23,8 +23,22 @@ Fabric plays a recorded morning on the way to work: a ride, a reel with a shoe i
 
 Click **Cancel workflow** at the top of the run's page. Otherwise it switches itself off when your minutes run out. To start the morning again, run the workflow again.
 
+## Real apps instead of the recorded morning
+
+Tick **real_apps** when you click **Run workflow**. Fabric then uses the internet and your real apps, and plays nothing recorded.
+
+- **Sign in to an app on the phone itself.** Fabric shows a "Sign in to …" spot for each app (Splitwise, YouTube, Twitch, Telegram). Touch it and type your key there. Fabric seals what you type for the hub at once, so it never appears on screen, in a log or to the AI. The borrowed computer is wiped when the run ends, so you sign in again on each run.
+- **The AI that understands what you type** (for example "add lunch with Ravi at 1 pm to my calendar") comes from your own Ollama account. Save it once on GitHub, never in a chat: open https://github.com/THILAGRAJ/Intent-and-context-based-OS/settings/secrets/actions, click **New repository secret**, and add:
+  - `FABRIC_OLLAMA`: the model service's address, starting with https://
+  - `FABRIC_OLLAMA_KEY`: your key for it
+  - `FABRIC_OLLAMA_MODEL` (optional): the model's name
+
+  Secrets never show in the run's log. Ollama's hosted service has a free tier with usage limits; check its current limits before you rely on it.
+- Without the AI, the apps still show and their buttons work; only typed requests are not understood.
+
 ## Good to know
 
 - Anyone can see the link, because this repository is public, but only someone with your password can open the phone. Pick a new password each time.
+- With the recorded morning, the phone holds only made-up data. With real apps, sign in only with keys you can cancel later (for example a Splitwise or YouTube key), and cancel the run when you are done.
 - The link changes on every run. It stops working when the run ends.
 - It always runs the newest app, the one at https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app.

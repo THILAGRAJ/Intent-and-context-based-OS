@@ -48,8 +48,15 @@ echo "::group::Hub"
 cargo build -q -p fabric-demo-hub -p fabric-secure --manifest-path "$root/Cargo.toml"
 bin=$root/target/debug
 "$bin/fabric-keys" hub "$work/keys" >/dev/null
-bg hub env FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 FABRIC_SCENE=morning \
-    FABRIC_OFFLINE=1 "$bin/fabric-demo-hub"
+# Real apps (FABRIC_REAL_APPS=1): the hub uses the internet, and the AI when FABRIC_OLLAMA is
+# set, and replays nothing; sign-ins are typed on the phone, sealed to the hub. Otherwise:
+# offline, the recorded morning.
+if [ "${FABRIC_REAL_APPS:-}" = 1 ]; then
+    bg hub env FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 "$bin/fabric-demo-hub"
+else
+    bg hub env -u FABRIC_OLLAMA FABRIC_KEYS="$work/keys" FABRIC_LINK_ADDR=0.0.0.0:7879 \
+        FABRIC_SCENE=morning FABRIC_OFFLINE=1 "$bin/fabric-demo-hub"
+fi
 echo "::endgroup::"
 
 echo "::group::Phone"
