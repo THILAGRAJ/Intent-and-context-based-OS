@@ -1,5 +1,7 @@
 # The phone screen: one scene (agreed 2026-11-19)
 
+> **Partly superseded (2026-11-24):** the "dark" look and "no pills" below were later rejected. The room is lit in the leader's colour (never black) and the videos' white and outlined pill buttons are wanted. See [handoff/design-history.md](../handoff/design-history.md).
+
 Agreed with the person after comparing `videos/Fabric_cab_ride.mp4` with the D9b phone, which still read as a grid of boxes. The videos set the feel, not a pixel-for-pixel target.
 
 1. **Look.** Dark, calm and premium, with one large, light headline. Real images (the product, a frame of the video, the driver's photo), soft glow and blur. No boxes, borders or pills anywhere.
