@@ -630,21 +630,47 @@ impl Runner {
         let result = match &job.kind {
             JobKind::SignIn(sealed) => {
                 let answer = cx.vault.open(s.app, sealed).unwrap_or_default();
-                s.source.sign_in(cx, &answer).and_then(|()| {
-                    let mut c = vec![Change::Gone(SIGN_IN.into())];
-                    c.extend(s.source.look(cx)?);
-                    Ok(c)
-                })
+                s.signed_in(cx, &answer)
             }
             kind => s.source.act(cx, &job.task, kind),
         };
+        s.report(result, sink);
+    }
+
+    /// Sign in to `app` (its name, any case) with an answer the hub's owner gave the hub
+    /// itself when it started, never through a device: checked and kept exactly like an
+    /// answer typed on a device.
+    pub fn sign_in_given(&mut self, cx: &Cx, app: &str, answer: &str, sink: &dyn Sink) {
+        let Some(s) = self
+            .slots
+            .iter_mut()
+            .find(|s| s.app.eq_ignore_ascii_case(app))
+        else {
+            eprintln!("no live app {app} to sign in to");
+            return;
+        };
+        let result = s.signed_in(cx, answer);
+        s.report(result, sink);
+    }
+}
+
+impl Slot {
+    fn signed_in(&mut self, cx: &Cx, answer: &str) -> Result<Vec<Change>, Fail> {
+        self.source.sign_in(cx, answer).and_then(|()| {
+            let mut c = vec![Change::Gone(SIGN_IN.into())];
+            c.extend(self.source.look(cx)?);
+            Ok(c)
+        })
+    }
+
+    fn report(&self, result: Result<Vec<Change>, Fail>, sink: &dyn Sink) {
         match result {
-            Ok(c) => sink.changes(s.app, c),
+            Ok(c) => sink.changes(self.app, c),
             Err(Fail::Broken(e)) => {
-                eprintln!("{}: {e}", s.app);
-                sink.changes(s.app, vec![]);
+                eprintln!("{}: {e}", self.app);
+                sink.changes(self.app, vec![]);
             }
-            Err(f) => sink.changes(s.app, shown(s.app, s.light, &f)),
+            Err(f) => sink.changes(self.app, shown(self.app, self.light, &f)),
         }
     }
 }

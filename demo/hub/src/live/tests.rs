@@ -467,6 +467,32 @@ fn a_sealed_sign_in_reaches_only_the_vault() {
 }
 
 #[test]
+fn a_sign_in_given_to_the_hub_counts_like_one_typed_on_a_device() {
+    let (n, v) = (net(vec![]), vault("given"));
+    let cx = Cx {
+        net: &n,
+        vault: &v,
+        model: None,
+        here: None,
+        now: 100,
+    };
+    let mut r = Runner::new(vec![Box::new(splitwise())]);
+    let board = Board(Mutex::new(Moment::default()));
+    r.look(&cx, &board);
+    let ask = Moment::live_id("Splitwise", SIGN_IN);
+    r.sign_in_given(&cx, "youtube", KEY, &board);
+    assert_eq!(v.get("Splitwise", "key"), None);
+    r.sign_in_given(&cx, "splitwise", KEY, &board);
+    assert_eq!(v.get("Splitwise", "key").as_deref(), Some(KEY));
+    assert_eq!(v.get("Splitwise", "me").as_deref(), Some("7"));
+    let m = board.0.lock().unwrap();
+    assert!(!m.tasks.iter().any(|t| t.id == ask));
+    for t in &m.tasks {
+        assert!(!t.title.contains(KEY) && !t.lines.iter().any(|l| l.contains(KEY)));
+    }
+}
+
+#[test]
 fn a_live_action_asks_first_then_goes_to_its_app() {
     let mut m = Moment::default();
     m.live.push("Splitwise");

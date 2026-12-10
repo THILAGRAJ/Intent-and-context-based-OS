@@ -14,6 +14,10 @@ on:
       minutes:
         description: "How long to keep the phone running, in minutes (most 330)"
         default: "60"
+      real_apps:
+        description: "Real apps instead of the recorded morning (sign-ins and AI from repository secrets, see the guide)"
+        type: boolean
+        default: false
   # A 10-minute run checks the setup whenever a pull request changes it.
   pull_request:
     paths: [".github/workflows/try-phone-live.yml", "testing/live-emulator/**"]
@@ -40,8 +44,32 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      # Real apps: the AI's settings and each app's sign-in, from repository secrets, into a
+      # private folder that only the hub reads (start.sh). Secrets never show in the log.
+      - name: Secrets for the hub
+        if: inputs.real_apps
+        env:
+          OLLAMA: ${{ secrets.FABRIC_OLLAMA }}
+          OLLAMA_KEY: ${{ secrets.FABRIC_OLLAMA_KEY }}
+          OLLAMA_MODEL: ${{ secrets.FABRIC_OLLAMA_MODEL }}
+          SPLITWISE: ${{ secrets.FABRIC_SIGNIN_SPLITWISE }}
+          YOUTUBE: ${{ secrets.FABRIC_SIGNIN_YOUTUBE }}
+          TWITCH: ${{ secrets.FABRIC_SIGNIN_TWITCH }}
+        run: |
+          umask 077
+          d=$RUNNER_TEMP/hub
+          mkdir -p "$d/sign-ins"
+          for v in OLLAMA OLLAMA_KEY OLLAMA_MODEL; do printf '%s' "${!v}" >"$d/$v"; done
+          for app in SPLITWISE YOUTUBE TWITCH; do
+            if [ -n "${!app}" ]; then
+              printf '%s' "${!app}" >"$d/sign-ins/$(echo "$app" | tr A-Z a-z)"
+              echo "$app sign-in given"
+            fi
+          done
       - name: Start the phone (about 10 minutes)
         timeout-minutes: 30
+        env:
+          FABRIC_REAL_APPS: ${{ inputs.real_apps && '1' || '' }}
         run: testing/live-emulator/start.sh
       - name: Link
         run: |

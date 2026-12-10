@@ -23,8 +23,24 @@ Fabric plays a recorded morning on the way to work: a ride, a reel with a shoe i
 
 Click **Cancel workflow** at the top of the run's page. Otherwise it switches itself off when your minutes run out. To start the morning again, run the workflow again.
 
+## Real apps instead of the recorded morning
+
+Tick **real_apps** when you click **Run workflow**. Fabric then uses the internet and your real apps, and plays nothing recorded.
+
+**Never type a key, password or code on the phone page.** What you type there travels through the free link company (Cloudflare, Pinggy or localhost.run), which could read it. Give Fabric your sign-ins only as GitHub secrets, never in a chat:
+
+1. Open https://github.com/THILAGRAJ/Intent-and-context-based-OS/settings/secrets/actions and click **New repository secret**.
+2. Add the ones you want (the name exactly as written, your key as the value):
+   - `FABRIC_SIGNIN_SPLITWISE`: a Splitwise key from secure.splitwise.com/apps
+   - `FABRIC_SIGNIN_YOUTUBE`: a YouTube Data API key from console.cloud.google.com (about 100 searches a day free)
+   - `FABRIC_SIGNIN_TWITCH`: from an app you register at dev.twitch.tv/console: its Client ID, one space, then its Client Secret
+   - `FABRIC_OLLAMA`, `FABRIC_OLLAMA_KEY` and, if you like, `FABRIC_OLLAMA_MODEL`: the AI that understands what you type (for example "add lunch with Ravi at 1 pm to my calendar"). The address starts with https://. Ollama's hosted service has a free tier with usage limits; check them before you rely on it.
+
+Secrets never show in a run's log, on the phone's screen or to the AI. Only Fabric's hub reads them, at the start of each run; the link programs run as a separate user that cannot. Maps, the phone's calendar and alarms need no sign-in. Without the AI, the apps still show and their buttons work; only typed requests are not understood. Telegram is not offered here yet: its sign-in needs a code typed on the phone.
+
 ## Good to know
 
 - Anyone can see the link, because this repository is public, but only someone with your password can open the phone. Pick a new password each time.
+- With the recorded morning, the phone holds only made-up data. With real apps, use keys you can cancel later, and cancel the run when you are done.
 - The link changes on every run. It stops working when the run ends.
 - It always runs the newest app, the one at https://github.com/THILAGRAJ/Intent-and-context-based-OS/releases/tag/phone-app.
