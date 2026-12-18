@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-17
-- Decided by: Thilagraj Rajakrishan
+- Decided by: the owner
 
 ## Context
 

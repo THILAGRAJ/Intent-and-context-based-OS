@@ -4,7 +4,7 @@
 
 # Fabric — Market Research, Experience Design, HLD & LLD
 
-Nov 10, 2026 · @Thilagraj Rajakrishan
+Nov 10, 2026
 
 ## Summary
 
